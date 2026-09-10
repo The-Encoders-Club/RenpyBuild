@@ -32,6 +32,21 @@ public class PermissionGateActivity extends Activity {
     private static final int REQUEST_CODE_POST_NOTIFICATIONS = 1003;
 
     private boolean isRequestingStorage = false;
+    private ResourceManager resourceManager;
+
+    private String getAppName() {
+        if (resourceManager == null) {
+            resourceManager = new ResourceManager(this);
+        }
+        String appName = resourceManager.getString("appName");
+        if (appName == null || appName.isEmpty()) {
+            appName = resourceManager.getString("app_name");
+        }
+        if (appName == null || appName.isEmpty()) {
+            appName = "Just Natsuki";
+        }
+        return appName;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -84,7 +99,7 @@ public class PermissionGateActivity extends Activity {
      * Muestra el diálogo que explica la necesidad del permiso de almacenamiento.
      */
     private void showPermissionExplanationDialog() {
-        String appName = getString(R.string.appName);
+        String appName = getAppName();
         AlertDialog.Builder builder = new AlertDialog.Builder(this);
         builder.setTitle("Permiso de Almacenamiento");
         builder.setMessage(appName + " requiere acceso al almacenamiento para:\n\n" +
@@ -167,7 +182,7 @@ public class PermissionGateActivity extends Activity {
      * Diálogo mostrado si el usuario deniega el permiso de almacenamiento.
      */
     private void showPermissionDeniedDialog() {
-        String appName = getString(R.string.appName);
+        String appName = getAppName();
         AlertDialog.Builder builder = new AlertDialog.Builder(this);
         builder.setTitle("Permiso No Concedido");
         builder.setMessage("Sin acceso al almacenamiento, " + appName + " no puede guardar tu progreso ni cargar contenido.\n\n" +
@@ -195,7 +210,7 @@ public class PermissionGateActivity extends Activity {
      * Crea toda la estructura pública del juego y transfiere el control a PythonSDLActivity.
      */
     private void initStorageAndLaunch() {
-        String appName = getString(R.string.appName);
+        String appName = getAppName();
         Log.i(TAG, "Permiso concedido. Inicializando estructura publica para: " + appName);
 
         try {
