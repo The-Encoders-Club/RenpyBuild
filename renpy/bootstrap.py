@@ -309,7 +309,7 @@ You may be using a system install of python. Please run {0}.sh,
                 renpy.config.args = [ ]
 
                 if renpy.android:
-                    renpy.config.logdir = os.environ['ANDROID_PUBLIC']
+                    renpy.config.logdir = os.environ.get('ANDROID_OLD_PUBLIC', os.environ.get('ANDROID_PUBLIC', basedir))
                 else:
                     renpy.config.logdir = basedir
 

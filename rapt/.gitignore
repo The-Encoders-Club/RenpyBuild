@@ -12,7 +12,7 @@ bin/
 dl/
 doc/_build/
 local.properties
-renpy
+/renpy
 build_moonlight.sh
 
 Sdk/
