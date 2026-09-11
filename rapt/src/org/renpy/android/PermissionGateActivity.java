@@ -132,6 +132,7 @@ public class PermissionGateActivity extends Activity {
 
         // If storage permission is already granted, proceed immediately without displaying the gate
         if (hasStoragePermission()) {
+            createExternalStorageDirectories();
             checkNotificationPermissionAndProceed();
             return;
         }
@@ -150,6 +151,7 @@ public class PermissionGateActivity extends Activity {
         if (isRequestingStorage) {
             isRequestingStorage = false;
             if (hasStoragePermission()) {
+                createExternalStorageDirectories();
                 checkNotificationPermissionAndProceed();
             }
         }
@@ -522,7 +524,8 @@ public class PermissionGateActivity extends Activity {
 
     private void requestStoragePermission() {
         if (hasStoragePermission()) {
-            ensureAppDirectoriesAndLaunch();
+            createExternalStorageDirectories();
+            checkNotificationPermissionAndProceed();
             return;
         }
 
@@ -559,6 +562,7 @@ public class PermissionGateActivity extends Activity {
                 }
             }
             if (allGranted) {
+                createExternalStorageDirectories();
                 checkNotificationPermissionAndProceed();
             }
         }
@@ -569,6 +573,7 @@ public class PermissionGateActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_MANAGE_STORAGE) {
             if (hasStoragePermission()) {
+                createExternalStorageDirectories();
                 checkNotificationPermissionAndProceed();
             }
         }
