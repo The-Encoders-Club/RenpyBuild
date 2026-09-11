@@ -2,8 +2,6 @@ package org.renpy.android;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -14,7 +12,6 @@ import android.provider.Settings;
 import android.util.Log;
 
 import java.io.File;
-import java.io.IOException;
 
 /**
  * PermissionGateActivity
@@ -23,6 +20,7 @@ import java.io.IOException;
  * almacenamiento externo y notificaciones antes de que el motor Ren'Py (PythonSDLActivity) se inicialice.
  *
  * Cubre desde Android 6 (API 23) hasta Android 16 (API 36+).
+ * Solicita los permisos nativos del sistema directamente sin dialogos explicativos personalizados.
  */
 public class PermissionGateActivity extends Activity {
 
@@ -51,6 +49,7 @@ public class PermissionGateActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        resourceManager = new ResourceManager(this);
 
         checkAndRequestPermissions();
     }
@@ -65,13 +64,13 @@ public class PermissionGateActivity extends Activity {
             if (hasStoragePermission()) {
                 checkNotificationPermissionAndProceed();
             } else {
-                showPermissionDeniedDialog();
+                exitApp();
             }
         }
     }
 
     /**
-     * Verifica si se tiene el permiso de almacenamiento según la versión de Android.
+     * Verifica si se tiene el permiso de almacenamiento segun la version de Android.
      */
     private boolean hasStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // Android 11+ (API 30+)
@@ -85,49 +84,18 @@ public class PermissionGateActivity extends Activity {
     }
 
     /**
-     * Inicia la comprobación secuencial de permisos.
+     * Inicia la comprobacion secuencial de permisos directamente.
      */
     private void checkAndRequestPermissions() {
         if (hasStoragePermission()) {
             checkNotificationPermissionAndProceed();
         } else {
-            showPermissionExplanationDialog();
+            requestStoragePermission();
         }
     }
 
     /**
-     * Muestra el diálogo que explica la necesidad del permiso de almacenamiento.
-     */
-    private void showPermissionExplanationDialog() {
-        String appName = getAppName();
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("Permiso de Almacenamiento");
-        builder.setMessage(appName + " requiere acceso al almacenamiento para:\n\n" +
-                "• Cargar y guardar tus partidas de forma segura.\n" +
-                "• Leer regalos y archivos de personajes (.nats/.gift).\n" +
-                "• Permitir el uso de canciones personalizadas, spritepacks y submods.\n\n" +
-                "Por favor, concede el permiso en la siguiente pantalla.");
-
-        builder.setCancelable(false);
-        builder.setPositiveButton("Continuar", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                requestStoragePermission();
-            }
-        });
-
-        builder.setNegativeButton("Salir", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                exitApp();
-            }
-        });
-
-        builder.create().show();
-    }
-
-    /**
-     * Solicita el permiso de almacenamiento adecuado según la versión de Android.
+     * Solicita el permiso de almacenamiento adecuado segun la version de Android.
      */
     private void requestStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // Android 11 a 16+
@@ -157,7 +125,7 @@ public class PermissionGateActivity extends Activity {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 checkNotificationPermissionAndProceed();
             } else {
-                showPermissionDeniedDialog();
+                exitApp();
             }
         } else if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
             // Concedidas o denegadas, las notificaciones no son bloqueantes; procedemos
@@ -179,35 +147,7 @@ public class PermissionGateActivity extends Activity {
     }
 
     /**
-     * Diálogo mostrado si el usuario deniega el permiso de almacenamiento.
-     */
-    private void showPermissionDeniedDialog() {
-        String appName = getAppName();
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("Permiso No Concedido");
-        builder.setMessage("Sin acceso al almacenamiento, " + appName + " no puede guardar tu progreso ni cargar contenido.\n\n" +
-                "La aplicacion se cerrara.");
-
-        builder.setCancelable(false);
-        builder.setPositiveButton("Reintentar", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                requestStoragePermission();
-            }
-        });
-
-        builder.setNegativeButton("Salir", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                exitApp();
-            }
-        });
-
-        builder.create().show();
-    }
-
-    /**
-     * Crea toda la estructura pública del juego y transfiere el control a PythonSDLActivity.
+     * Crea toda la estructura publica del juego y transfiere el control a PythonSDLActivity.
      */
     private void initStorageAndLaunch() {
         String appName = getAppName();
