@@ -64,7 +64,9 @@ public class PermissionGateActivity extends Activity {
             if (hasStoragePermission()) {
                 checkNotificationPermissionAndProceed();
             } else {
-                exitApp();
+                // Si el usuario regresa sin conceder el permiso, no cerramos abruptamente la aplicacion.
+                // Le permitimos reintentar la solicitud para que no crashee o quede en bucle de muerte.
+                requestStoragePermission();
             }
         }
     }
@@ -156,11 +158,12 @@ public class PermissionGateActivity extends Activity {
         try {
             File basePublic = new File(Environment.getExternalStorageDirectory(), appName);
 
-            // 1. Archivo .nomedia en la raiz del mod para evitar que la galeria se llene de sprites
-            basePublic.mkdirs();
-            File nomedia = new File(basePublic, ".nomedia");
-            if (!nomedia.exists()) {
-                nomedia.createNewFile();
+            // 1. Archivo .nomedia en la raiz del mod asegurando existencia previa de la carpeta
+            if (basePublic.exists() || basePublic.mkdirs()) {
+                File nomedia = new File(basePublic, ".nomedia");
+                if (!nomedia.exists()) {
+                    nomedia.createNewFile();
+                }
             }
 
             // 2. Estructura adaptada para Just Natsuki
