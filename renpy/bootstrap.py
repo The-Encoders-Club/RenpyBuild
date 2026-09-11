@@ -317,8 +317,8 @@ You may be using a system install of python. Please run {0}.sh,
                     try:
                         os.makedirs(renpy.config.logdir, 0o777)
                     except Exception:
-                        # Si el almacenamiento publico no esta listo o falla por permisos/OEM,
-                        # recurrir a almacenamiento privado para que Ren'Py jamas crashee al arrancar.
+                        # If public storage is unavailable or delayed by permissions/OEM policies,
+                        # fallback gracefully to internal storage so Ren'Py never crashes at startup.
                         fallback_dir = os.environ.get('ANDROID_PRIVATE', basedir)
                         renpy.config.logdir = fallback_dir
                         if not os.path.exists(renpy.config.logdir):

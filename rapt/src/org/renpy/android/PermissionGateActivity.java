@@ -16,11 +16,11 @@ import java.io.File;
 /**
  * PermissionGateActivity
  *
- * Actividad previa de enlace (LAUNCHER) que garantiza el acceso total al
- * almacenamiento externo y notificaciones antes de que el motor Ren'Py (PythonSDLActivity) se inicialice.
+ * Pre-launch gateway activity (LAUNCHER) that guarantees full access to external
+ * storage and notifications before the Ren'Py engine (PythonSDLActivity) initializes.
  *
- * Cubre desde Android 6 (API 23) hasta Android 16 (API 36+).
- * Solicita los permisos nativos del sistema directamente sin dialogos explicativos personalizados.
+ * Supports Android 6 (API 23) through Android 16 (API 36+).
+ * Triggers native system dialogs directly without custom interstitial popups.
  */
 public class PermissionGateActivity extends Activity {
 
@@ -58,26 +58,26 @@ public class PermissionGateActivity extends Activity {
     protected void onResume() {
         super.onResume();
 
-        // Al retornar de los ajustes de Android 11+ (MANAGE_EXTERNAL_STORAGE)
+        // Returning from Android 11+ system settings (MANAGE_EXTERNAL_STORAGE)
         if (isRequestingStorage) {
             isRequestingStorage = false;
             if (hasStoragePermission()) {
                 checkNotificationPermissionAndProceed();
             } else {
-                // Si el usuario regresa sin conceder el permiso, no cerramos abruptamente la aplicacion.
-                // Le permitimos reintentar la solicitud para que no crashee o quede en bucle de muerte.
+                // If user returns without granting permission, do not kill the app abruptly.
+                // Re-prompt so the user can grant permission without crashing.
                 requestStoragePermission();
             }
         }
     }
 
     /**
-     * Verifica si se tiene el permiso de almacenamiento segun la version de Android.
+     * Checks whether storage permission has been granted based on Android version.
      */
     private boolean hasStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // Android 11+ (API 30+)
             return Environment.isExternalStorageManager();
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { // Android 6 a 10 (API 23 a 29)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { // Android 6 to 10 (API 23 to 29)
             return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED &&
                    checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
         } else {
@@ -86,7 +86,7 @@ public class PermissionGateActivity extends Activity {
     }
 
     /**
-     * Inicia la comprobacion secuencial de permisos directamente.
+     * Initiates the sequential permission check flow.
      */
     private void checkAndRequestPermissions() {
         if (hasStoragePermission()) {
@@ -97,21 +97,21 @@ public class PermissionGateActivity extends Activity {
     }
 
     /**
-     * Solicita el permiso de almacenamiento adecuado segun la version de Android.
+     * Requests the appropriate storage permission according to the running Android version.
      */
     private void requestStoragePermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // Android 11 a 16+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { // Android 11 to 16+
             try {
                 isRequestingStorage = true;
                 Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
                 intent.setData(Uri.parse("package:" + getPackageName()));
                 startActivityForResult(intent, REQUEST_CODE_MANAGE_STORAGE);
             } catch (Exception e) {
-                Log.w(TAG, "Fallo al abrir ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, usando intent generico", e);
+                Log.w(TAG, "Failed to open ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, using fallback generic intent", e);
                 Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
                 startActivityForResult(fallback, REQUEST_CODE_MANAGE_STORAGE);
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { // Android 6 a 10
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { // Android 6 to 10
             requestPermissions(new String[]{
                     Manifest.permission.READ_EXTERNAL_STORAGE,
                     Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -130,13 +130,13 @@ public class PermissionGateActivity extends Activity {
                 exitApp();
             }
         } else if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
-            // Concedidas o denegadas, las notificaciones no son bloqueantes; procedemos
+            // Notifications are optional and non-blocking; proceed regardless
             initStorageAndLaunch();
         }
     }
 
     /**
-     * Comprueba y solicita permiso de notificaciones en Android 13+ (API 33+).
+     * Checks and requests notification permission on Android 13+ (API 33+).
      */
     private void checkNotificationPermissionAndProceed() {
         if (Build.VERSION.SDK_INT >= 33) { // Android 13+
@@ -149,16 +149,16 @@ public class PermissionGateActivity extends Activity {
     }
 
     /**
-     * Crea toda la estructura publica del juego y transfiere el control a PythonSDLActivity.
+     * Creates public directory layout and hands execution over to PythonSDLActivity.
      */
     private void initStorageAndLaunch() {
         String appName = getAppName();
-        Log.i(TAG, "Permiso concedido. Inicializando estructura publica para: " + appName);
+        Log.i(TAG, "Permission granted. Initializing public storage layout for: " + appName);
 
         try {
             File basePublic = new File(Environment.getExternalStorageDirectory(), appName);
 
-            // 1. Archivo .nomedia en la raiz del mod asegurando existencia previa de la carpeta
+            // 1. Create .nomedia in mod root to prevent media scanner from indexing sprites
             if (basePublic.exists() || basePublic.mkdirs()) {
                 File nomedia = new File(basePublic, ".nomedia");
                 if (!nomedia.exists()) {
@@ -166,23 +166,23 @@ public class PermissionGateActivity extends Activity {
                 }
             }
 
-            // 2. Estructura adaptada para Just Natsuki
+            // 2. Directory structure tailored for Just Natsuki
             String[] dirsToCreate = {
-                // Directorios raiz
+                // Root directories
                 "characters",
                 "custom_music",
 
-                // Directorios core de juego
+                // Core game directories
                 "game/saves",
                 "game/Submods",
                 "game/python-packages",
 
-                // Decoracion, fondos y objetos
+                // Decoration, backgrounds, and props
                 "game/mod_assets/backgrounds",
                 "game/mod_assets/deco",
                 "game/mod_assets/props",
 
-                // Spritepacks de Natsuki
+                // Natsuki spritepacks
                 "game/mod_assets/natsuki/clothes",
                 "game/mod_assets/natsuki/hair",
                 "game/mod_assets/natsuki/accessory",
@@ -204,12 +204,12 @@ public class PermissionGateActivity extends Activity {
                 }
             }
 
-            Log.i(TAG, "Directorios creados exitosamente en: " + basePublic.getAbsolutePath());
+            Log.i(TAG, "Directories successfully initialized at: " + basePublic.getAbsolutePath());
         } catch (Exception e) {
-            Log.e(TAG, "Error no fatal al crear directorios publicos", e);
+            Log.e(TAG, "Non-fatal error while initializing public directories", e);
         }
 
-        // 3. Iniciar el motor Ren'Py (PythonSDLActivity)
+        // 3. Launch Ren'Py core engine (PythonSDLActivity)
         Intent intent = new Intent(this, PythonSDLActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT);
         if (getIntent().getExtras() != null) {
@@ -217,7 +217,7 @@ public class PermissionGateActivity extends Activity {
         }
 
         startActivity(intent);
-        overridePendingTransition(0, 0); // Transicion instantanea sin parpadeo
+        overridePendingTransition(0, 0); // Seamless instant transition
         finish();
     }
 
