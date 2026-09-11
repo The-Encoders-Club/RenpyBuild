@@ -132,11 +132,7 @@ public class PermissionGateActivity extends Activity {
 
         // If storage permission is already granted, proceed immediately without displaying the gate
         if (hasStoragePermission()) {
-            if (needsNotificationPermission()) {
-                requestNotificationPermission();
-            } else {
-                ensureAppDirectoriesAndLaunch();
-            }
+            checkNotificationPermissionAndProceed();
             return;
         }
 
@@ -154,7 +150,7 @@ public class PermissionGateActivity extends Activity {
         if (isRequestingStorage) {
             isRequestingStorage = false;
             if (hasStoragePermission()) {
-                ensureAppDirectoriesAndLaunch();
+                checkNotificationPermissionAndProceed();
             }
         }
     }
@@ -507,17 +503,21 @@ public class PermissionGateActivity extends Activity {
         }
     }
 
+    private void checkNotificationPermissionAndProceed() {
+        if (needsNotificationPermission()) {
+            requestNotificationPermission();
+        } else {
+            ensureAppDirectoriesAndLaunch();
+        }
+    }
+
     /**
      * Executes consecutive permission requests when the user taps "Aceptar".
      * Notification permission is requested first (if needed on Android 13+),
      * and as soon as it completes, storage permission is immediately requested.
      */
     private void onAcceptClicked() {
-        if (needsNotificationPermission()) {
-            requestNotificationPermission();
-        } else {
-            requestStoragePermission();
-        }
+        requestStoragePermission();
     }
 
     private void requestStoragePermission() {
@@ -549,12 +549,7 @@ public class PermissionGateActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
 
         if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
-            // Consecutive action: Notification dialog closed, immediately request storage permission
-            if (!hasStoragePermission()) {
-                requestStoragePermission();
-            } else {
-                ensureAppDirectoriesAndLaunch();
-            }
+            ensureAppDirectoriesAndLaunch();
         } else if (requestCode == REQUEST_CODE_LEGACY_PERMISSIONS) {
             boolean allGranted = true;
             for (int result : grantResults) {
@@ -564,7 +559,7 @@ public class PermissionGateActivity extends Activity {
                 }
             }
             if (allGranted) {
-                ensureAppDirectoriesAndLaunch();
+                checkNotificationPermissionAndProceed();
             }
         }
     }
@@ -574,7 +569,7 @@ public class PermissionGateActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_MANAGE_STORAGE) {
             if (hasStoragePermission()) {
-                ensureAppDirectoriesAndLaunch();
+                checkNotificationPermissionAndProceed();
             }
         }
     }
