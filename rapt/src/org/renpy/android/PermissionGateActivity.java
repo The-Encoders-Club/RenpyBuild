@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.NinePatch;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.NinePatchDrawable;
 import android.media.AudioAttributes;
@@ -50,7 +51,8 @@ import java.util.Locale;
  * and notification permissions before the Ren'Py engine (PythonSDLActivity) initializes.
  *
  * Features:
- * - Native fullscreen canvas matching DDLC / Just Natsuki aesthetic.
+ * - 100% solid pure black background (#000000) on window, root layout, and system bars.
+ * - Consecutive permission workflow on "Aceptar": requests notifications immediately followed by storage.
  * - Dialogue textbox (mod_assets/panels/textbox.png) with fixed non-shifting layout and typewriter effect.
  * - Authentic mod buttons (mod_assets/buttons/hkb_idle_background.png and hkb_hover_background.png).
  * - Reliable audio engine for hover (button_hover_day.ogg) and click (button_click_day.ogg).
@@ -118,12 +120,23 @@ public class PermissionGateActivity extends Activity {
         // Keep screen on during permission gate
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        // Force 100% solid pure black background on window
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setStatusBarColor(Color.BLACK);
+            getWindow().setNavigationBarColor(Color.BLACK);
+        }
+
         // Hide navigation and status bars for full immersive feeling
         hideSystemUI();
 
         // If storage permission is already granted, proceed immediately without displaying the gate
         if (hasStoragePermission()) {
-            checkNotificationPermissionAndProceed();
+            if (needsNotificationPermission()) {
+                requestNotificationPermission();
+            } else {
+                ensureAppDirectoriesAndLaunch();
+            }
             return;
         }
 
@@ -141,7 +154,7 @@ public class PermissionGateActivity extends Activity {
         if (isRequestingStorage) {
             isRequestingStorage = false;
             if (hasStoragePermission()) {
-                checkNotificationPermissionAndProceed();
+                ensureAppDirectoriesAndLaunch();
             }
         }
     }
@@ -280,8 +293,9 @@ public class PermissionGateActivity extends Activity {
         drawableChoiceIdle = loadAssetDrawable(ASSET_CHOICE_IDLE);
         drawableChoiceHover = loadAssetDrawable(ASSET_CHOICE_HOVER);
 
-        // Root container: fullscreen canvas
+        // Root container: fullscreen canvas with pure solid black background
         FrameLayout rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(Color.BLACK);
         rootLayout.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -305,9 +319,10 @@ public class PermissionGateActivity extends Activity {
         String acceptText = isSpanish ? "Aceptar" : "Accept";
         String denyText = isSpanish ? "Denegar" : "Deny";
 
+        // Accept button triggers consecutive actions: notifications first if needed, then storage
         View acceptButton = createChoiceButton(acceptText, () -> {
             playSfx(soundConfirmId, false);
-            requestStoragePermission();
+            onAcceptClicked();
         });
 
         View denyButton = createChoiceButton(denyText, () -> {
@@ -476,9 +491,38 @@ public class PermissionGateActivity extends Activity {
         }
     }
 
+    private boolean needsNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return checkCallingOrSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED;
+        }
+        return false;
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS
+            }, REQUEST_CODE_POST_NOTIFICATIONS);
+        }
+    }
+
+    /**
+     * Executes consecutive permission requests when the user taps "Aceptar".
+     * Notification permission is requested first (if needed on Android 13+),
+     * and as soon as it completes, storage permission is immediately requested.
+     */
+    private void onAcceptClicked() {
+        if (needsNotificationPermission()) {
+            requestNotificationPermission();
+        } else {
+            requestStoragePermission();
+        }
+    }
+
     private void requestStoragePermission() {
         if (hasStoragePermission()) {
-            checkNotificationPermissionAndProceed();
+            ensureAppDirectoriesAndLaunch();
             return;
         }
 
@@ -500,24 +544,18 @@ public class PermissionGateActivity extends Activity {
         }
     }
 
-    private void checkNotificationPermissionAndProceed() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkCallingOrSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{
-                        Manifest.permission.POST_NOTIFICATIONS
-                }, REQUEST_CODE_POST_NOTIFICATIONS);
-                return;
-            }
-        }
-        ensureAppDirectoriesAndLaunch();
-    }
-
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
 
-        if (requestCode == REQUEST_CODE_LEGACY_PERMISSIONS) {
+        if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
+            // Consecutive action: Notification dialog closed, immediately request storage permission
+            if (!hasStoragePermission()) {
+                requestStoragePermission();
+            } else {
+                ensureAppDirectoriesAndLaunch();
+            }
+        } else if (requestCode == REQUEST_CODE_LEGACY_PERMISSIONS) {
             boolean allGranted = true;
             for (int result : grantResults) {
                 if (result != PackageManager.PERMISSION_GRANTED) {
@@ -526,10 +564,8 @@ public class PermissionGateActivity extends Activity {
                 }
             }
             if (allGranted) {
-                checkNotificationPermissionAndProceed();
+                ensureAppDirectoriesAndLaunch();
             }
-        } else if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
-            ensureAppDirectoriesAndLaunch();
         }
     }
 
@@ -538,7 +574,7 @@ public class PermissionGateActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_MANAGE_STORAGE) {
             if (hasStoragePermission()) {
-                checkNotificationPermissionAndProceed();
+                ensureAppDirectoriesAndLaunch();
             }
         }
     }
@@ -552,7 +588,6 @@ public class PermissionGateActivity extends Activity {
         try {
             File extDir = Environment.getExternalStorageDirectory();
             String appDirName = getAppName();
-            File gameExtDir = new File(extDir, appDirName + "/game");
 
             String[] dirsToCreate = new String[]{
                     "",
