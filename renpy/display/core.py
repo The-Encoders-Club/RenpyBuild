@@ -1735,7 +1735,15 @@ class Interface(object):
             if i in renpy.config.pygame_events:
                 continue
 
-            pygame.event.set_blocked(i)
+            try:
+                pygame.event.set_blocked(i)
+            except TypeError:
+                try:
+                    pygame.event.set_blocked([i])
+                except Exception:
+                    pass
+            except Exception:
+                pass
 
     def after_first_frame(self):
         """
