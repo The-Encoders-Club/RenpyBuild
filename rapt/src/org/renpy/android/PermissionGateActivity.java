@@ -152,7 +152,7 @@ public class PermissionGateActivity extends Activity {
             isRequestingStorage = false;
             if (hasStoragePermission()) {
                 createExternalStorageDirectories();
-                checkNotificationPermissionAndProceed();
+                launchPythonSDLActivity();
             }
         }
     }
@@ -519,7 +519,11 @@ public class PermissionGateActivity extends Activity {
      * and as soon as it completes, storage permission is immediately requested.
      */
     private void onAcceptClicked() {
-        requestStoragePermission();
+        if (needsNotificationPermission()) {
+            requestNotificationPermission();
+        } else {
+            requestStoragePermission();
+        }
     }
 
     private void requestStoragePermission() {
@@ -552,7 +556,13 @@ public class PermissionGateActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
 
         if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
-            ensureAppDirectoriesAndLaunch();
+            // Notification response received, immediately proceed to storage permission
+            if (!hasStoragePermission()) {
+                requestStoragePermission();
+            } else {
+                createExternalStorageDirectories();
+                launchPythonSDLActivity();
+            }
         } else if (requestCode == REQUEST_CODE_LEGACY_PERMISSIONS) {
             boolean allGranted = true;
             for (int result : grantResults) {
@@ -563,7 +573,7 @@ public class PermissionGateActivity extends Activity {
             }
             if (allGranted) {
                 createExternalStorageDirectories();
-                checkNotificationPermissionAndProceed();
+                launchPythonSDLActivity();
             }
         }
     }
@@ -574,7 +584,7 @@ public class PermissionGateActivity extends Activity {
         if (requestCode == REQUEST_CODE_MANAGE_STORAGE) {
             if (hasStoragePermission()) {
                 createExternalStorageDirectories();
-                checkNotificationPermissionAndProceed();
+                launchPythonSDLActivity();
             }
         }
     }
