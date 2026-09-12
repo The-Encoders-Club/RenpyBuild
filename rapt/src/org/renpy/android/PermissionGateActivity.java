@@ -425,6 +425,10 @@ public class PermissionGateActivity extends Activity {
         button.setLayoutParams(lp);
 
         button.setOnTouchListener((v, event) -> {
+            float x = event.getX();
+            float y = event.getY();
+            boolean isInside = (x >= 0 && x <= v.getWidth() && y >= 0 && y <= v.getHeight());
+
             switch (event.getAction()) {
                 case MotionEvent.ACTION_DOWN:
                     playSfx(soundHoverId, true);
@@ -433,16 +437,34 @@ public class PermissionGateActivity extends Activity {
                     }
                     button.setTextColor(COLOR_CHOICE_HOVER);
                     break;
+
+                case MotionEvent.ACTION_MOVE:
+                    if (isInside) {
+                        if (drawableChoiceHover != null) {
+                            button.setBackground(drawableChoiceHover.getConstantState().newDrawable());
+                        }
+                        button.setTextColor(COLOR_CHOICE_HOVER);
+                    } else {
+                        if (drawableChoiceIdle != null) {
+                            button.setBackground(drawableChoiceIdle.getConstantState().newDrawable());
+                        }
+                        button.setTextColor(COLOR_CHOICE_IDLE);
+                    }
+                    break;
+
                 case MotionEvent.ACTION_UP:
                     if (drawableChoiceIdle != null) {
                         button.setBackground(drawableChoiceIdle.getConstantState().newDrawable());
                     }
                     button.setTextColor(COLOR_CHOICE_IDLE);
-                    v.performClick();
-                    if (onClick != null) {
-                        onClick.run();
+                    if (isInside) {
+                        v.performClick();
+                        if (onClick != null) {
+                            onClick.run();
+                        }
                     }
                     break;
+
                 case MotionEvent.ACTION_CANCEL:
                     if (drawableChoiceIdle != null) {
                         button.setBackground(drawableChoiceIdle.getConstantState().newDrawable());
