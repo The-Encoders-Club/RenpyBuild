@@ -27,6 +27,7 @@ from cStringIO import StringIO
 import sys
 import types
 import threading
+import time
 import zlib
 import re
 
@@ -45,7 +46,11 @@ def get_path(fn):
     This always returns a path, but the path may or may not be writable.
     """
 
-    fn = os.path.join(renpy.config.gamedir, fn)
+    if fn.startswith("cache/") and getattr(renpy.config, "cachedir", None):
+        fn = os.path.join(renpy.config.cachedir, fn[6:])
+    else:
+        fn = os.path.join(renpy.config.gamedir, fn)
+
     dn = os.path.dirname(fn)
 
     try:
@@ -58,33 +63,154 @@ def get_path(fn):
 
 # Asset Loading
 
+class _LazyOffsets(dict):
+    """
+    Data offset of each apk entry, computed the first time the entry is opened
+    instead of reading every entry header at startup.
+    """
+
+    def __init__(self, apk_path, info):
+        dict.__init__(self)
+        self.apk_path = apk_path
+        self.info = info
+
+    def __missing__(self, fn):
+        import struct
+        import zipfile
+
+        info = self.info[fn]
+
+        with open(self.apk_path, "rb") as f:
+            f.seek(info.header_offset)
+            h = struct.unpack(zipfile.structFileHeader, f.read(zipfile.sizeFileHeader))
+
+        rv = (
+            info.header_offset +
+            zipfile.sizeFileHeader +
+            h[zipfile._FH_FILENAME_LENGTH] +
+            h[zipfile._FH_EXTRA_FIELD_LENGTH])
+
+        self[fn] = rv
+        return rv
+
+
+def _open_apks(apk_path, prefixes):
+    """
+    Same as creating one android.apk.APK per prefix, but the zip index is read
+    only once and shared, and the entry offsets are computed lazily.
+    """
+
+    import zipfile
+
+    zf = zipfile.ZipFile(apk_path, "r")
+    infolist = zf.infolist()
+
+    rv = [ ]
+
+    for prefix in prefixes:
+        apk = android.apk.APK.__new__(android.apk.APK)
+        apk.apk = apk_path
+        apk.zf = zf
+        apk.info = { }
+
+        for i in infolist:
+            if i.filename.startswith(prefix):
+                apk.info[i.filename[len(prefix):]] = i
+
+        apk.offset = _LazyOffsets(apk_path, apk.info)
+        rv.append(apk)
+
+    return rv
+
+
 try:
     import android.apk
 
     expansion = os.environ.get("ANDROID_EXPANSION", None)
     if expansion is not None:
         print("Using expansion file", expansion)
-
-        apks = [
-            android.apk.APK(apk=expansion, prefix='assets/x-game/'),
-            android.apk.APK(apk=expansion, prefix='assets/x-renpy/x-common/'),
-            ]
-
-        game_apks = [ apks[0] ]
-
+        apk_path = expansion
     else:
         print("Not using expansion file.")
+        apk_path = None
+
+    try:
+        apks = _open_apks(
+            apk_path or os.environ["ANDROID_APK"],
+            [ 'assets/x-game/', 'assets/x-renpy/x-common/' ])
+
+    except Exception as e:
+        print("Fast apk index failed, using the default one:", repr(e))
 
         apks = [
-            android.apk.APK(prefix='assets/x-game/'),
-            android.apk.APK(prefix='assets/x-renpy/x-common/'),
+            android.apk.APK(apk=apk_path, prefix='assets/x-game/'),
+            android.apk.APK(apk=apk_path, prefix='assets/x-renpy/x-common/'),
             ]
 
-        game_apks = [ apks[0] ]
+    game_apks = [ apks[0] ]
 
 except ImportError:
     apks = [ ]
     game_apks = [ ]
+
+
+# Archives (.rpa) shipped inside the apk, as (apk path, offset of the archive
+# in the apk, index). They're checked after the loose apk files and before
+# the archives on disk.
+apk_archives = [ ]
+
+
+def _load_rpa_index(f):
+    """
+    Reads the index of an RPA-3.0 archive from the open file `f`.
+    """
+
+    l = f.readline()
+
+    if not l.startswith("RPA-3.0 "):
+        raise Exception("Only RPA-3.0 archives are supported in the apk.")
+
+    offset = int(l[8:24], 16)
+    key = int(l[25:33], 16)
+    f.seek(offset)
+    index = loads(zlib.decompress(f.read()))
+
+    for k in index.keys():
+        if len(index[k][0]) == 2:
+            index[k] = [ (offset ^ key, dlen ^ key) for offset, dlen in index[k] ]
+        else:
+            index[k] = [ (offset ^ key, dlen ^ key, start) for offset, dlen, start in index[k] ]
+
+    return index
+
+
+def _index_apk_archives():
+    import zipfile
+
+    for apk in game_apks:
+        for fn in sorted(apk.info):
+
+            # Only archives at the top of the game directory
+            if "/" in fn or not fn.endswith(".rpa"):
+                continue
+
+            if apk.info[fn].compress_type != zipfile.ZIP_STORED:
+                print("Skipping compressed archive in the apk (add rpa to noCompress):", fn)
+                continue
+
+            try:
+                f = apk.open(fn)
+                index = _load_rpa_index(f)
+                f.close()
+
+                apk_archives.append((apk.apk, apk.offset[fn], index))
+
+            except Exception as e:
+                print("Could not index archive in the apk", fn, repr(e))
+
+
+if game_apks:
+    _index_apk_archives()
 
 # Files on disk should be checked before archives. Otherwise, among
 # other things, using a new version of bytecode.rpyb will break.
@@ -214,21 +340,26 @@ def scandirfiles():
     common_files.
     """
 
-    seen = set()
+    seen = { }
 
     def add(dn, fn):
-        if fn in seen:
-            return
-
         if fn.startswith("cache/"):
             return
 
         if fn.startswith("saves/"):
             return
 
-        files.append((dn, fn))
+        if fn in seen:
+            old_files, idx, old_dn = seen[fn]
+            if old_dn is None and dn is not None:
+                # Direct filesystem path overrides APK / archive entry
+                old_files[idx] = (dn, fn)
+                seen[fn] = (old_files, idx, dn)
+            return
 
-        seen.add(fn)
+        idx = len(files)
+        files.append((dn, fn))
+        seen[fn] = (files, idx, dn)
 
     for apk in apks:
 
@@ -244,6 +375,12 @@ def scandirfiles():
             f = "/".join(i[2:] for i in f.split("/"))
 
             add(None, f)
+
+    files = game_files
+
+    for _apk_path, _base, index in apk_archives:
+        for j in index.iterkeys():
+            add(None, j)
 
     for i in renpy.config.searchpath:
 
@@ -455,6 +592,14 @@ def load_core(name):
         if rv is not None:
             return rv
 
+    # Look for the file directly on the filesystem first.
+    if not renpy.config.force_archives:
+        try:
+            fn = transfn(name)
+            return open_file(fn, "rb")
+        except:
+            pass
+
     # Look for the file in the apk.
     for apk in apks:
         prefixed_name = "/".join("x-" + i for i in name.split("/"))
@@ -464,13 +609,29 @@ def load_core(name):
         except IOError:
             pass
 
-    # Look for the file directly.
-    if not renpy.config.force_archives:
-        try:
-            fn = transfn(name)
-            return open_file(fn, "rb")
-        except:
-            pass
+    # Look for it in the archives inside the apk.
+    for apk_path, base, index in apk_archives:
+        if name not in index:
+            continue
+
+        if len(index[name]) == 1:
+            t = index[name][0]
+            if len(t) == 2:
+                offset, dlen = t
+                start = ''
+            else:
+                offset, dlen, start = t
+
+            return SubFile(apk_path, base + offset, dlen, start)
+
+        with open(apk_path, "rb") as f:
+            data = [ ]
+
+            for t in index[name]:
+                f.seek(base + t[0])
+                data.append(f.read(t[1]))
+
+        return StringIO(''.join(data))
 
     # Look for it in archive files.
     for prefix, index in archives:
@@ -559,6 +720,11 @@ def loadable_core(name):
     for apk in apks:
         prefixed_name = "/".join("x-" + i for i in name.split("/"))
         if prefixed_name in apk.info:
+            return True
+
+    for _apk_path, _base, index in apk_archives:
+        if name in index:
+            loadable_cache[name] = True
             return True
 
     try:
@@ -847,3 +1013,268 @@ def auto_quit():
         auto_lock.notify_all()
 
     auto_thread.join()
+
+
+# Join the apk and the public game folder for the python code of the game ##################################
+
+# The loader above already reads both, but only for what goes through it (images, scripts, sounds...).
+# The python code of a game or a submod lists and opens files with os.listdir, os.path.exists and open,
+# which only see real files, so whatever is inside the apk stays hidden from it. Here those functions also
+# look at the apk when the path is inside the game folder:
+#
+# * os.listdir adds the names that are in the apk.
+# * os.path.exists, isdir and isfile say yes for what is in the apk.
+# * open and io.open (read only) read a file from the apk when it is not on disk.
+#
+# A file on disk always wins over the one in the apk, writing is never touched, and only the python code of
+# the game is affected: the calls made by the engine itself (the renpy package) and by the standard library
+# go straight to the real functions. The index of the apk is built the first time it is needed, from the
+# apk index above, so it costs nothing at startup.
+
+import io
+import __builtin__
+
+_fs_orig_listdir = os.listdir
+_fs_orig_exists = os.path.exists
+_fs_orig_isdir = os.path.isdir
+_fs_orig_isfile = os.path.isfile
+_fs_orig_open = __builtin__.open
+_fs_orig_io_open = io.open
+
+_fs_installed = False
+_fs_index = None  # (files, dirs), built the first time it is needed
+_fs_apk = None    # object with .info and .open(name), the game part of the apk
+_fs_roots = []    # real game folders, as they are written by the game
+
+
+def _fs_decode(s):
+    if isinstance(s, unicode):
+        return s
+    try:
+        return s.decode("utf-8")
+    except Exception:
+        return s.decode("latin-1")
+
+
+def _fs_strip(component):
+    # Every name in the apk starts with "x-", so aapt includes every file.
+    if component.startswith("x-"):
+        return component[2:]
+    return component
+
+
+def _fs_build_index(apk):
+    """
+    Returns (files, dirs) of an apk object: `files` maps the path inside the game folder to the name
+    in the apk, `dirs` maps each folder to the set of names it holds.
+    """
+
+    files = {}
+    dirs = {u"": set()}
+
+    for key in apk.info:
+        parts = [_fs_strip(c) for c in _fs_decode(key).split(u"/")]
+
+        if not parts[-1]:
+            continue
+
+        files[u"/".join(parts)] = key
+
+        for i in range(len(parts)):
+            dirs.setdefault(u"/".join(parts[:i]), set()).add(parts[i])
+
+    return files, dirs
+
+
+def _fs_get_index():
+    global _fs_index
+    if _fs_index is None:
+        _fs_index = _fs_build_index(_fs_apk)
+    return _fs_index
+
+
+def _fs_from_game_code():
+    """
+    True when the function was called from the python code of the game (the store), not by the engine
+    or the standard library.
+    """
+
+    try:
+        name = sys._getframe(2).f_globals.get("__name__", "")
+    except Exception:
+        return False
+
+    return name == "store" or name.startswith("store.")
+
+
+def _fs_relative(path):
+    """
+    The path inside the game folder, or None if `path` isn't in it.
+    """
+
+    if not isinstance(path, (str, unicode)):
+        return None
+
+    for root in _fs_roots:
+        try:
+            matches = path.startswith(root)
+        except UnicodeError:
+            return None
+
+        if matches:
+            rest = path[len(root):]
+            if rest and rest[0] not in ("/", "\\"):
+                continue
+
+            rest = rest.replace("\\", "/")
+            parts = [p for p in rest.split("/") if p and p != "."]
+
+            if ".." in parts:
+                return None
+
+            return _fs_decode(u"/".join(parts))
+
+    return None
+
+
+def _fs_listdir(path="."):
+    rel = _fs_relative(path)
+    if rel is not None and not _fs_from_game_code():
+        rel = None
+
+    if rel is None:
+        return _fs_orig_listdir(path)
+
+    dirs = _fs_get_index()[1]
+    names = dirs.get(rel)
+
+    try:
+        real = _fs_orig_listdir(path)
+    except OSError:
+        if names is None:
+            raise
+        return list(names)
+
+    if not names:
+        return real
+
+    seen = set(real)
+    return real + [n for n in names if n not in seen]
+
+
+def _fs_exists(path):
+    if _fs_orig_exists(path):
+        return True
+
+    rel = _fs_relative(path)
+    if rel is not None and not _fs_from_game_code():
+        rel = None
+
+    if rel is None:
+        return False
+
+    files, dirs = _fs_get_index()
+    return rel in files or rel in dirs
+
+
+def _fs_isdir(path):
+    if _fs_orig_isdir(path):
+        return True
+
+    rel = _fs_relative(path)
+    if rel is not None and not _fs_from_game_code():
+        rel = None
+
+    if rel is None:
+        return False
+
+    return rel in _fs_get_index()[1]
+
+
+def _fs_isfile(path):
+    if _fs_orig_isfile(path):
+        return True
+
+    rel = _fs_relative(path)
+    if rel is not None and not _fs_from_game_code():
+        rel = None
+
+    if rel is None:
+        return False
+
+    return rel in _fs_get_index()[0]
+
+
+def _fs_read_only(mode):
+    return not any(c in mode for c in "wa+x")
+
+
+def _fs_apk_data(path):
+    """
+    The bytes of a file that is only in the apk, or None.
+    """
+
+    rel = _fs_relative(path)
+    if rel is None:
+        return None
+
+    key = _fs_get_index()[0].get(rel)
+    if key is None:
+        return None
+
+    f = _fs_apk.open(key)
+    try:
+        return f.read()
+    finally:
+        f.close()
+
+
+def _fs_open(name, mode="r", *args, **kwargs):
+    if _fs_read_only(mode) and _fs_relative(name) is not None and _fs_from_game_code() and not _fs_orig_exists(name):
+        data = _fs_apk_data(name)
+        if data is not None:
+            return io.BytesIO(data)
+
+    return _fs_orig_open(name, mode, *args, **kwargs)
+
+
+def _fs_io_open(file, mode="r", *args, **kwargs):  # @ReservedAssignment
+    if isinstance(file, (str, unicode)) and _fs_read_only(mode) and _fs_relative(file) is not None and _fs_from_game_code() and not _fs_orig_exists(file):
+        data = _fs_apk_data(file)
+        if data is not None:
+            raw = io.BytesIO(data)
+            if "b" in mode:
+                return raw
+
+            encoding = kwargs.get("encoding") or (args[1] if len(args) > 1 else None) or "utf-8"
+            errors = kwargs.get("errors") or (args[2] if len(args) > 2 else None)
+            return io.TextIOWrapper(raw, encoding=encoding, errors=errors)
+
+    return _fs_orig_io_open(file, mode, *args, **kwargs)
+
+
+def join_apk_and_public_game_folders(roots):
+    """
+    Replaces the file functions so the python code of the game also sees the game folder of the apk.
+    `roots` are the real paths of the game folder, as the game writes them.
+    """
+
+    global _fs_installed, _fs_apk, _fs_roots, _fs_index
+
+    if not game_apks:
+        return
+
+    _fs_apk = game_apks[0]
+    _fs_index = None
+    _fs_roots = [ r for r in roots if r ]
+
+    if _fs_installed:
+        return
+
+    os.listdir = _fs_listdir
+    os.path.exists = _fs_exists
+    os.path.isdir = _fs_isdir
+    os.path.isfile = _fs_isfile
+    __builtin__.open = _fs_open
+    io.open = _fs_io_open
+    _fs_installed = True
