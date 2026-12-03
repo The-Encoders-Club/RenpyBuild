@@ -36,6 +36,7 @@ import time
 import cStringIO
 import threading
 import copy
+import gc
 
 import_time = time.time()
 
@@ -1980,6 +1981,44 @@ class Interface(object):
         # True if we're doing a one-time profile.
         self.profile_once = False
 
+    # The library SDL2 loaded with ctypes (None until it is needed, False if it cannot be used), and the time of
+    # the next check of the swap interval.
+    vsync_lib = None
+    next_vsync_check = 0.0
+
+    def keep_vsync_off(self):
+        """
+        When the game runs with vsync off (RENPY_GL_VSYNC=0), makes sure the swap interval of the GL context is
+        really 0. On some Windows laptops the graphics driver (or something that hooks it) puts the swap interval
+        back to 1 every few seconds, and then the frame rate is held at the refresh rate of the screen. Checking it
+        twice a second and setting it again is cheap and keeps the frames free.
+        """
+
+        if not renpy.config.keep_vsync_off or self.vsync_lib is False:
+            return
+
+        now = time.time()
+
+        if now < self.next_vsync_check:
+            return
+
+        self.next_vsync_check = now + 0.5
+
+        try:
+            if self.vsync_lib is None:
+                if (not renpy.windows) or (os.environ.get("RENPY_GL_VSYNC", "1") != "0") or (renpy.display.draw.info["renderer"] != "gl"):
+                    self.vsync_lib = False
+                    return
+
+                import ctypes
+                self.vsync_lib = ctypes.CDLL("SDL2.dll")
+
+            if self.vsync_lib.SDL_GL_GetSwapInterval() != 0:
+                self.vsync_lib.SDL_GL_SetSwapInterval(0)
+
+        except Exception:
+            self.vsync_lib = False
+
     def draw_screen(self, root_widget, fullscreen_video, draw):
 
         surftree = renpy.display.render.render_screen(
@@ -1990,6 +2029,7 @@ class Interface(object):
 
         if draw:
             renpy.display.draw.draw_screen(surftree, fullscreen_video)
+            self.keep_vsync_off()
 
         renpy.display.render.mark_sweep()
         renpy.display.focus.take_focuses()
@@ -2597,6 +2637,32 @@ class Interface(object):
 
             renpy.game.context().scene_lists.shown_window = False
 
+    def consider_gc(self):
+        """
+        Considers if we should perform a garbage collection. It is called when the interface is idle and
+        at the end of an interaction, so the collector does not run in the middle of a click.
+        (Backported from Ren'Py 7.x.)
+        """
+
+        if not renpy.config.manage_gc:
+            return
+
+        count = gc.get_count()
+
+        if count[0] >= renpy.config.idle_gc_count:
+
+            if count[2] >= renpy.config.idle_gc_full_count:
+                gen = 2
+            elif count[1] >= renpy.config.gc_thresholds[1]:
+                gen = 1
+            else:
+                gen = 0
+
+            gc.collect(gen)
+
+            if gc.garbage:
+                del gc.garbage[:]
+
     def interact_core(self,
                       show_mouse=True,
                       trans_pause=False,
@@ -3046,6 +3112,10 @@ class Interface(object):
                         pygame.time.set_timer(TIMEEVENT, int(time_left * 1000 + 1))
                         old_timeout_time = self.timeout_time
 
+                # Collect garbage while there is nothing else to do.
+                if not self.event_peek():
+                    self.consider_gc()
+
                 # Predict images, if we haven't done so already.
                 while prediction_coroutine is not None:
 
@@ -3103,7 +3173,10 @@ class Interface(object):
                 # prevents us from getting overwhelmed with too many events on
                 # a multitouch screen.
                 if android and (ev.type == pygame.MOUSEBUTTONDOWN or ev.type == pygame.MOUSEBUTTONUP):
-                    pygame.event.clear(ev.type)
+                    try:
+                        pygame.event.clear([ev.type])
+                    except Exception:
+                        pass
 
                 # Handle redraw timeouts.
                 if ev.type == REDRAW:
@@ -3255,6 +3328,9 @@ class Interface(object):
                     if rv is None:
                         rv = root_widget.event(ev, x, y, 0)
 
+                    if getattr(renpy, "android", False) and ev.type == pygame.MOUSEBUTTONUP:
+                        renpy.display.focus.clear_focus()
+
                     if rv is None:
                         rv = renpy.display.focus.key_handler(ev)
 
@@ -3312,6 +3388,8 @@ class Interface(object):
 
             pygame.time.set_timer(TIMEEVENT, 0)
             pygame.time.set_timer(REDRAW, 0)
+
+            self.consider_gc()
 
             renpy.game.context().runtime += end_time - start_time
 
