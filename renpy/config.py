@@ -91,9 +91,32 @@ profile = False
 # The directory save files will be saved to.
 savedir = None
 
-# The number of screens worth of images that are allowed to
-# live in the image cache at once.
+# The size of the image cache, in screens (the number of pixels of this many screens). Ren'Py 7 gives it 300
+# megabytes; with 16 screens (60 MB) a sprite of a big mod, made of a lot of layers as big as the screen, does not fit,
+# so its layers are loaded over and over every time the pose changes.
 image_cache_size = 16
+
+# Should the image cache keep (and count) only the rectangle of each image that is not transparent, like Ren'Py 8
+# does? A sprite layer of a big mod is as big as the screen but only 17% of it is visible, so a pose takes six times less
+# memory and many more poses fit in the cache, instead of being decoded again every time the pose changes. The
+# whole image is rebuilt (exactly the same) in the rare cases that an operation needs it. Needs
+# optimize_texture_bounds.
+compact_image_cache = True
+
+# Should the other images of the directory of a sprite be loaded in the background when it is used for the first
+# time (see prewarm_neighbors)? It needs compact_image_cache. The images take at most this part of the image cache.
+prewarm_images = True
+prewarm_budget = 0.5
+
+# When a sprite (an image that is mostly transparent) is used for the first time, load in the background the other
+# images that are in the same directory (the other expressions, arms and clothes of the character), at most this
+# many per directory, so they are already loaded when they are shown. Needs prewarm_images.
+prewarm_neighbors = True
+prewarm_neighbors_max = 150
+
+# When the game runs with vsync off (RENPY_GL_VSYNC=0) on Windows, check twice a second that the graphics driver
+# has not put the swap interval back to 1, and set it to 0 again if it has.
+keep_vsync_off = True
 
 # The number of statements we will analyze when doing predictive
 # loading. Please note that this is a total number of statements in a
@@ -123,6 +146,11 @@ archives = [ ]
 
 # Searchpath.
 searchpath = [ ]
+
+# Path to the cache directory (where bytecode.rpyb, pyanalysis.rpyb, screens.rpyb are stored).
+# If None, defaults to os.path.join(gamedir, "cache").
+# On Android, can point directly to the native Android app cache (/data/data/<pkg>/cache).
+cachedir = None
 
 # If True, we will only try loading from archives.
 # Only useful for debugging Ren'Py, don't document.
@@ -312,6 +340,27 @@ hide = renpy.exports.hide
 
 # Should we use cPickle or pickle for load/save?
 use_cpickle = True
+
+# The minimum number of seconds between two writes of the persistent data asked for by scripts
+# (renpy.save_persistent) or found by the periodic check. A write that is asked for sooner is held back and
+# done later, so a game that calls renpy.save_persistent all the time does not stall on every call. The data is
+# always written at once when the game goes to the background, quits or restarts. 0 writes at every request.
+persistent_save_interval = 10.0
+
+# Should the rollback log find out that a statement changed nothing in the store by comparing the whole dictionary
+# with the copy taken at the start of the statement (done in C, about ten times faster) before looking at each name?
+# A value replaced by an equal copy of itself is not seen as a change this way. This runs for every statement of the
+# game, so it is what makes a script of thousands of names slow.
+rollback_fast_unchanged = True
+
+# Should a Transform given the name of an image file as its child use the same Image object for a few seconds,
+# instead of making a new one every time? (A mod that makes a Transform with a file name for every particle at every
+# frame is much slower otherwise.)
+cache_transform_images = True
+
+# The most threads used to load at once the layers of an im.Composite (a sprite made of several images) that
+# are not in the image cache yet. 0 or 1 loads them one after the other, as before.
+parallel_image_threads = 4
 
 # The function to call as the inspector.
 inspector = None
@@ -760,6 +809,39 @@ prefix_viewport_scrollbar_styles = True
 
 # These functions are called to determine if Ren'Py needs to redraw the screen.
 needs_redraw_callbacks = [ ]
+
+# Garbage collection, backported from Ren'Py 7.x (the commits of November 2017 to January 2018
+# and the threshold of 2020). Python's default thresholds (700, 10, 10) make the collector run in the
+# middle of a click on a big game, so Ren'Py raises them and collects while it is idle instead.
+
+# Should we optimize textures by uploading only the rectangle of an image that is not transparent?
+# (Backported from Ren'Py 7.0: commits ec9dd801c, 9812c00db and a1745cd7f of January 2018, and the expansion of
+# the bounds of December 2020, in the form they have in 7.8.7.) A character sprite is a layer as big as the screen
+# of which only a small part is visible, so drawing the whole layer wastes most of the work of the GPU.
+optimize_texture_bounds = True
+
+# How much should the texture bounds be expanded by?
+expand_texture_bounds = 8
+
+# Should Ren'Py manage GC itself?
+manage_gc = True
+
+# Default thresholds that apply to garbage collection.
+gc_thresholds = (25000, 10, 10)
+
+# The threshold for a level 0 gc when we have the time.
+idle_gc_count = 2500
+
+# How many level 1 collections have to happen, when the game is idle, before a level 2 (full) one is done. A full
+# collection looks at every object of the game (200 ms or more with a big game like that), so it is done much
+# less often than the level 0 and 1 ones. (The third value of gc_thresholds is still the one the automatic
+# collector uses.)
+idle_gc_full_count = 30
+
+# Should a full garbage collection be done when the game has finished loading? It takes 200 ms or more with a big
+# game like that, which is added to the start up time. Without it the objects made while loading stay in the young
+# generations a little longer, so the first collections of the game may take longer.
+startup_full_gc = False
 
 del renpy
 del os
