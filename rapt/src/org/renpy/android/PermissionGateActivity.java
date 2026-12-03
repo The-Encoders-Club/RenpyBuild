@@ -60,6 +60,7 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.Locale;
 
@@ -1121,30 +1122,21 @@ public class PermissionGateActivity extends Activity {
         showProgressScreen();
 
         final File gameDir = internalGameDir();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                InstallerDDLC.Result result;
-                try (InputStream in = getContentResolver().openInputStream(zip)) {
-                    result = (in == null)
-                            ? InstallerDDLC.Result.UNREADABLE
-                            : InstallerDDLC.install(in, gameDir, null);
-                } catch (Exception e) {
-                    Log.w(TAG, "Could not read the zip", e);
-                    result = InstallerDDLC.Result.UNREADABLE;
+        new Thread(() -> {
+            // The installer may open the zip more than once
+            InstallerDDLC.Source source = () -> {
+                InputStream in = getContentResolver().openInputStream(zip);
+                if (in == null) {
+                    throw new IOException("Can't open " + zip);
                 }
-                if (InstallerDDLC.lastError != null) {
-                    Log.w(TAG, "DDLC install: " + InstallerDDLC.lastError);
-                }
+                return in;
+            };
 
-                final InstallerDDLC.Result finalResult = result;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        onInstallFinished(finalResult);
-                    }
-                });
+            InstallerDDLC.Result result = InstallerDDLC.install(source, gameDir, null);
+            if (InstallerDDLC.lastError != null) {
+                Log.w(TAG, "DDLC install: " + result + ": " + InstallerDDLC.lastError);
             }
+            runOnUiThread(() -> onInstallFinished(result));
         }, "ddlc-install").start();
     }
 

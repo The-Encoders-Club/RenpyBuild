@@ -7,9 +7,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -19,16 +22,23 @@ import java.util.zip.ZipInputStream;
  *
  * Only plain Java (no Android classes), so it can be tested on a PC.
  *
- * The zip is read once. Each of the four .rpa files is copied to a temporary
- * folder while its SHA-256 is computed, and it is compared with the official one.
- * That is enough for the Windows, Mac and Linux zips, which contain the same .rpa.
- * The SHA-256 of the whole zip is only reported (see {@link #OFFICIAL_ZIP_SHA256}).
+ * Only the official zips are accepted: the SHA-256 of the whole zip is checked first
+ * (see {@link #OFFICIAL_ZIP_SHA256}), so a zip that was packed again or changed in any
+ * way is rejected. Then each of the four .rpa files is copied to a temporary folder
+ * while its SHA-256 is computed, and it is compared with the official one.
+ *
+ * If an official zip can't be read as a stream, it is copied to the temporary folder
+ * and read through its index.
  */
 public class InstallerDDLC {
 
-    /** SHA-256 of the official ddlc-win.zip (DDLC 1.1.1). */
-    public static final String OFFICIAL_ZIP_SHA256 =
-            "2a3dd7969a06729a32ace0a6ece5f2327e29bdf460b8b39e6a8b0875e545632e";
+    /** SHA-256 of the official zips of DDLC 1.1.1 that are accepted. */
+    public static final String[] OFFICIAL_ZIP_SHA256 = new String[] {
+            // ddlc-win.zip
+            "2a3dd7969a06729a32ace0a6ece5f2327e29bdf460b8b39e6a8b0875e545632e",
+            // ddlc-mac.zip
+            "abc3d2fee9433ad454decd15d6cfd75634283c17aa3a6ac321952c601f7700ec",
+    };
 
     /** Text of the last unexpected error of {@link #install}, to write it in the log. */
     public static volatile String lastError = null;
@@ -72,10 +82,24 @@ public class InstallerDDLC {
         NOT_OFFICIAL,
         /** The zip couldn't be read (damaged or cut). */
         UNREADABLE,
+        /** The files couldn't be written in the game folder (the zip may be fine). */
+        WRITE_FAILED,
         /** There isn't enough free space. */
         NO_SPACE,
         /** {@link Progress#isCancelled()} returned true. */
         CANCELLED
+    }
+
+    /** A zip that can be opened more than once. */
+    public interface Source {
+        InputStream open() throws IOException;
+    }
+
+    /** A failure while writing, so it isn't mistaken for a damaged zip. */
+    private static final class WriteException extends IOException {
+        WriteException(IOException cause) {
+            super(cause.toString());
+        }
     }
 
     public interface Progress {
@@ -117,18 +141,24 @@ public class InstallerDDLC {
     }
 
     /**
-     * Reads the zip and installs the four files in `gameDir`.
-     * Nothing is left in `gameDir` unless everything is right: the files are copied to a
+     * Installs the four files in `gameDir` if the zip is one of the official ones.
+     * No marker is written unless everything is right: the files are copied to a
      * temporary folder inside it and moved at the end.
      */
-    public static Result install(InputStream zip, File gameDir, Progress progress) {
+    public static Result install(Source source, File gameDir, Progress progress) {
         File tempDir = new File(gameDir, TEMP_DIR_NAME);
         lastError = null;
         deleteRecursively(tempDir);
 
         try {
+            Result result = checkZip(source, progress);
+            if (result != Result.OK) {
+                return result;
+            }
+
             if (!gameDir.isDirectory() && !gameDir.mkdirs()) {
-                return Result.UNREADABLE;
+                lastError = "Can't create " + gameDir;
+                return Result.WRITE_FAILED;
             }
 
             if (gameDir.getUsableSpace() < totalSize() + SPACE_MARGIN) {
@@ -136,96 +166,273 @@ public class InstallerDDLC {
             }
 
             if (!tempDir.mkdirs()) {
-                return Result.UNREADABLE;
+                lastError = "Can't create " + tempDir;
+                return Result.WRITE_FAILED;
             }
 
-            long total = totalSize();
-            long done = 0;
-            Map<String, String> found = new HashMap<String, String>();
-            byte[] buffer = new byte[1024 * 1024];
-
-            ZipInputStream zis = new ZipInputStream(new BufferedInputStream(zip, 1024 * 1024));
+            Map<String, File> found = new HashMap<String, File>();
+            String streamError = null;
             try {
-                ZipEntry entry;
-                while ((entry = zis.getNextEntry()) != null) {
+                result = fromStream(open(source), tempDir, found, progress);
+            } catch (WriteException e) {
+                throw e;
+            } catch (IOException e) {
+                streamError = e.toString();
+                result = Result.UNREADABLE;
+            } catch (RuntimeException e) {
+                // ZipInputStream throws these for some entry names
+                streamError = e.toString();
+                result = Result.UNREADABLE;
+            }
+
+            // A file that is there but is different won't get better with the index
+            if (result == Result.UNREADABLE || (result == Result.NOT_OFFICIAL
+                    && lastError != null && lastError.startsWith("Missing"))) {
+                if (streamError == null) {
+                    streamError = lastError;
+                }
+                lastError = null;
+                found.clear();
+                result = fromCopy(source, gameDir, tempDir, found, progress);
+                if (result != Result.OK) {
+                    lastError = "stream: " + streamError + "; copy: " + lastError;
+                }
+            }
+
+            if (result == Result.OK) {
+                result = moveFiles(tempDir, gameDir);
+            }
+            return result;
+
+        } catch (WriteException e) {
+            lastError = "write: " + e.getMessage();
+            return gameDir.getUsableSpace() < SPACE_MARGIN ? Result.NO_SPACE : Result.WRITE_FAILED;
+        } catch (IOException e) {
+            lastError = e.toString();
+            return Result.UNREADABLE;
+        } catch (Exception e) {
+            lastError = e.toString();
+            return Result.UNREADABLE;
+        } finally {
+            deleteRecursively(tempDir);
+        }
+    }
+
+    /** Reads the whole zip once and says if it is one of the official ones. */
+    private static Result checkZip(Source source, Progress progress) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[1024 * 1024];
+        long size = 0;
+
+        InputStream in = open(source);
+        try {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                if (progress != null && progress.isCancelled()) {
+                    return Result.CANCELLED;
+                }
+                digest.update(buffer, 0, read);
+                size += read;
+            }
+        } finally {
+            in.close();
+        }
+
+        String sha256 = toHex(digest.digest());
+        for (String official : OFFICIAL_ZIP_SHA256) {
+            if (official.equals(sha256)) {
+                return Result.OK;
+            }
+        }
+        // Written in the log: it tells a cut download from a different zip
+        lastError = "Not an official zip: " + size + " bytes, sha256 " + sha256;
+        return Result.NOT_OFFICIAL;
+    }
+
+    private static InputStream open(Source source) throws IOException {
+        InputStream in = source.open();
+        if (in == null) {
+            throw new IOException("The file couldn't be opened");
+        }
+        return in;
+    }
+
+    /** Copies the four files to `tempDir`, going through the zip from the start. */
+    private static Result fromStream(InputStream zip, File tempDir, Map<String, File> found,
+            Progress progress) throws Exception {
+        long[] done = new long[1];
+        ZipInputStream zis = new ZipInputStream(new BufferedInputStream(zip, 1024 * 1024));
+        try {
+            ZipEntry entry;
+            // Nothing else is needed after the fourth file. Stopping there also avoids the
+            // entries that come after, some of which ZipInputStream can't read
+            while (found.size() < FILES.length && (entry = zis.getNextEntry()) != null) {
+                RpaFile expected = expectedFor(entry);
+                if (expected == null || found.containsKey(expected.name)) {
+                    continue;
+                }
+                Result result = copyEntry(zis, expected, tempDir, found, done, progress);
+                if (result != Result.OK) {
+                    return result;
+                }
+            }
+        } finally {
+            zis.close();
+        }
+        return checkAllFound(found);
+    }
+
+    /** Copies the whole zip to `tempDir` and reads the four files through its index. */
+    private static Result fromCopy(Source source, File gameDir, File tempDir, Map<String, File> found,
+            Progress progress) throws Exception {
+        File copy = new File(tempDir, "source.zip");
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long size = 0;
+        byte[] buffer = new byte[1024 * 1024];
+
+        InputStream in = open(source);
+        try {
+            OutputStream out = openOutput(copy);
+            try {
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    if (progress != null && progress.isCancelled()) {
+                        return Result.CANCELLED;
+                    }
+                    write(out, buffer, read);
+                    digest.update(buffer, 0, read);
+                    size += read;
+                }
+            } finally {
+                out.close();
+            }
+        } finally {
+            in.close();
+        }
+        // Written in the log: it tells a cut or changed download from a reading problem
+        String zipInfo = "zip of " + size + " bytes, sha256 " + toHex(digest.digest());
+
+        if (gameDir.getUsableSpace() < totalSize() + SPACE_MARGIN) {
+            return Result.NO_SPACE;
+        }
+
+        long[] done = new long[1];
+        Result result;
+        try {
+            ZipFile zipFile = new ZipFile(copy);
+            try {
+                Enumeration<? extends ZipEntry> entries = zipFile.entries();
+                while (found.size() < FILES.length && entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
                     RpaFile expected = expectedFor(entry);
                     if (expected == null || found.containsKey(expected.name)) {
                         continue;
                     }
-
-                    MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                    File target = new File(tempDir, expected.name);
-                    long written = 0;
-                    OutputStream out = new FileOutputStream(target);
+                    InputStream data = zipFile.getInputStream(entry);
                     try {
-                        int read;
-                        while ((read = zis.read(buffer)) > 0) {
-                            if (progress != null && progress.isCancelled()) {
-                                deleteRecursively(tempDir);
-                                return Result.CANCELLED;
-                            }
-                            out.write(buffer, 0, read);
-                            digest.update(buffer, 0, read);
-                            written += read;
-                            done += read;
-                            if (progress != null) {
-                                progress.onProgress(Math.min(done, total), total);
-                            }
-                        }
+                        result = copyEntry(data, expected, tempDir, found, done, progress);
                     } finally {
-                        out.close();
+                        data.close();
                     }
-
-                    if (written != expected.size || !expected.sha256.equals(toHex(digest.digest()))) {
-                        deleteRecursively(tempDir);
-                        return Result.NOT_OFFICIAL;
-                    }
-                    found.put(expected.name, expected.sha256);
-
-                    // Nothing else is needed. Stopping here also avoids the entries that
-                    // come after, some of which ZipInputStream can't read
-                    if (found.size() == FILES.length) {
-                        break;
+                    if (result != Result.OK) {
+                        lastError = lastError + " (" + zipInfo + ")";
+                        return result;
                     }
                 }
             } finally {
-                zis.close();
+                zipFile.close();
             }
+        } catch (ZipException e) {
+            lastError = e + " (" + zipInfo + ")";
+            return Result.UNREADABLE;
+        }
 
-            if (found.size() != FILES.length) {
-                deleteRecursively(tempDir);
-                return Result.NOT_OFFICIAL;
-            }
+        result = checkAllFound(found);
+        if (result != Result.OK) {
+            lastError = lastError + " (" + zipInfo + ")";
+        }
+        return result;
+    }
 
-            for (RpaFile f : FILES) {
-                File target = new File(gameDir, f.name);
-                if (target.exists() && !target.delete()) {
-                    deleteRecursively(tempDir);
-                    return Result.UNREADABLE;
+    /** Copies one .rpa to `tempDir` and checks its size and SHA-256. */
+    private static Result copyEntry(InputStream in, RpaFile expected, File tempDir, Map<String, File> found,
+            long[] done, Progress progress) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        File target = new File(tempDir, expected.name);
+        long total = totalSize();
+        long written = 0;
+        byte[] buffer = new byte[1024 * 1024];
+
+        OutputStream out = openOutput(target);
+        try {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                if (progress != null && progress.isCancelled()) {
+                    return Result.CANCELLED;
                 }
-                if (!new File(tempDir, f.name).renameTo(target)) {
-                    deleteRecursively(tempDir);
-                    return Result.UNREADABLE;
+                write(out, buffer, read);
+                digest.update(buffer, 0, read);
+                written += read;
+                done[0] += read;
+                if (progress != null) {
+                    progress.onProgress(Math.min(done[0], total), total);
                 }
             }
-            deleteRecursively(tempDir);
+        } finally {
+            out.close();
+        }
 
-            writeMarker(gameDir);
+        if (written != expected.size || !expected.sha256.equals(toHex(digest.digest()))) {
+            lastError = "Different " + expected.name + ": " + written + " bytes, expected " + expected.size;
+            return Result.NOT_OFFICIAL;
+        }
+        found.put(expected.name, target);
+        return Result.OK;
+    }
+
+    private static Result checkAllFound(Map<String, File> found) {
+        StringBuilder missing = new StringBuilder();
+        for (RpaFile f : FILES) {
+            if (!found.containsKey(f.name)) {
+                missing.append(' ').append(f.name);
+            }
+        }
+        if (missing.length() == 0) {
             return Result.OK;
+        }
+        lastError = "Missing:" + missing;
+        return Result.NOT_OFFICIAL;
+    }
 
-        } catch (java.util.zip.ZipException e) {
-            lastError = e.toString();
-            deleteRecursively(tempDir);
-            return Result.UNREADABLE;
+    private static Result moveFiles(File tempDir, File gameDir) throws IOException {
+        for (RpaFile f : FILES) {
+            File target = new File(gameDir, f.name);
+            if ((target.exists() && !target.delete()) || !new File(tempDir, f.name).renameTo(target)) {
+                lastError = "Can't move " + f.name + " to " + gameDir;
+                return Result.WRITE_FAILED;
+            }
+        }
+        try {
+            writeMarker(gameDir);
         } catch (IOException e) {
-            lastError = e.toString();
-            deleteRecursively(tempDir);
-            // A full disk shows up as an IOException while writing
-            return gameDir.getUsableSpace() < SPACE_MARGIN ? Result.NO_SPACE : Result.UNREADABLE;
-        } catch (Exception e) {
-            lastError = e.toString();
-            deleteRecursively(tempDir);
-            return Result.UNREADABLE;
+            throw new WriteException(e);
+        }
+        return Result.OK;
+    }
+
+    private static OutputStream openOutput(File file) throws WriteException {
+        try {
+            return new FileOutputStream(file);
+        } catch (IOException e) {
+            throw new WriteException(e);
+        }
+    }
+
+    private static void write(OutputStream out, byte[] buffer, int length) throws WriteException {
+        try {
+            out.write(buffer, 0, length);
+        } catch (IOException e) {
+            throw new WriteException(e);
         }
     }
 
