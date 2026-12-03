@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:installLocation="auto">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" android:installLocation="auto">
 
   <application
       android:allowBackup="false"
       android:icon="@mipmap/icon"
       android:label="@string/appName"
       android:isGame="true"
-      android:requestLegacyExternalStorage="true"
+      android:appCategory="game"
       android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-      android:hardwareAccelerated="true">
+      android:hardwareAccelerated="true"
+      android:largeHeap="true"
+      android:extractNativeLibs="true"
+      android:usesCleartextTraffic="true"
+      android:requestLegacyExternalStorage="true">
 
     <activity
         android:name="org.renpy.android.PermissionGateActivity"
@@ -29,11 +33,22 @@
 
     <activity
         android:name="org.renpy.android.PythonSDLActivity"
+        android:supportsPictureInPicture="true"
         android:label="@string/iconName"
         android:alwaysRetainTaskState="true"
         android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
         android:launchMode="singleTop"
         android:screenOrientation="{{ config.orientation }}"
+        android:exported="false"
+        >
+    </activity>
+
+    <!-- Restarts the app in a new process (after installing the game files) -->
+    <activity
+        android:name="org.renpy.android.RestartActivity"
+        android:process=":restart"
+        android:theme="@android:style/Theme.Translucent.NoTitleBar"
+        android:excludeFromRecents="true"
         android:exported="false"
         >
     </activity>
@@ -70,6 +85,7 @@
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
   {% if (config.store in ("play", "all" )) %}
   <uses-permission android:name="com.android.vending.BILLING"/>
