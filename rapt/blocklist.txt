@@ -9,3 +9,12 @@
 **.pxd
 
 **/.**
+
+**.rpa
+**.ico
+**.icns
+**.exe
+**.dll
+**.pyd
+**/ssl/linux/**
+**/ssl/mac/**
