@@ -26,6 +26,10 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Layout;
+import android.text.Spannable;
+import android.text.SpannableString;
+import android.text.style.UnderlineSpan;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
@@ -38,9 +42,11 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.Locale;
 
@@ -48,15 +54,17 @@ import java.util.Locale;
  * PermissionGateActivity
  *
  * Pre-launch gateway activity (LAUNCHER) that requests mandatory external storage
- * and notification permissions before the Ren'Py engine (PythonSDLActivity) initializes.
+ * and notification permissions, and installs the files of the original game from the
+ * official DDLC zip the user provides, before the Ren'Py engine (PythonSDLActivity)
+ * initializes. The app doesn't carry any of those files.
  *
  * Features:
  * - 100% solid pure black background (#000000) on window, root layout, and system bars.
  * - Consecutive permission workflow on "Aceptar": requests notifications immediately followed by storage.
+ * - Screens: disclaimer, permissions, choose the DDLC zip, copy and restart (see {@link InstallerDDLC}).
  * - Dialogue textbox (mod_assets/panels/textbox.png) with fixed non-shifting layout and typewriter effect.
  * - Authentic mod buttons (mod_assets/buttons/hkb_idle_background.png and hkb_hover_background.png).
  * - Reliable audio engine for hover (button_hover_day.ogg) and click (button_click_day.ogg).
- * - Accent-free text to ensure compatibility with custom fonts lacking accented glyphs.
  */
 public class PermissionGateActivity extends Activity {
 
@@ -64,6 +72,12 @@ public class PermissionGateActivity extends Activity {
     private static final int REQUEST_CODE_MANAGE_STORAGE = 1001;
     private static final int REQUEST_CODE_LEGACY_PERMISSIONS = 1002;
     private static final int REQUEST_CODE_POST_NOTIFICATIONS = 1003;
+    private static final int REQUEST_CODE_DDLC_ZIP = 1004;
+
+    // Where the user gets the official game, which this app doesn't carry
+    private static final String DDLC_URL = "http://ddlc.moe";
+    // Time the "installation complete" message stays before the app restarts
+    private static final long RESTART_DELAY_MS = 2000;
 
     // Mod asset paths
     private static final String ASSET_TEXTBOX_MOD = "x-game/x-mod_assets/x-panels/x-textbox.png";
@@ -98,6 +112,37 @@ public class PermissionGateActivity extends Activity {
     private String fullDialogueText = "";
     private TextView dialogueTextView;
 
+    private boolean isSpanish = false;
+    private float gateScale = 1.0f;
+    private LinearLayout buttonContainer;
+
+    // The screen being shown: its pages of dialogue and the buttons of the last one
+    private String[] pages = new String[0];
+    private int pageIndex = 0;
+    private Choice[] pageChoices = new Choice[0];
+    // Text of the link that opens the browser (inside the pages), if any
+    private String pageLink = null;
+    private int linkStart = -1;
+    private int linkEnd = -1;
+    // Runs once the current page is completely written
+    private Runnable afterTyping = null;
+
+    private boolean installing = false;
+    private boolean pickerOpen = false;
+    // The message over the file chooser of the system
+    private Toast pickerHint;
+
+    /** A button of a screen. */
+    private static final class Choice {
+        final String text;
+        final Runnable action;
+
+        Choice(String text, Runnable action) {
+            this.text = text;
+            this.action = action;
+        }
+    }
+
     private String getAppName() {
         if (resourceManager == null) {
             resourceManager = new ResourceManager(this);
@@ -130,8 +175,9 @@ public class PermissionGateActivity extends Activity {
         // Hide navigation and status bars for full immersive feeling
         hideSystemUI();
 
-        // If storage permission is already granted, proceed immediately without displaying the gate
-        if (hasStoragePermission()) {
+        // If the permission is already granted and the files of DDLC are installed, there is
+        // nothing to ask: proceed immediately without displaying the gate
+        if (hasStoragePermission() && isDdlcReady()) {
             createExternalStorageDirectories();
             checkNotificationPermissionAndProceed();
             return;
@@ -151,8 +197,7 @@ public class PermissionGateActivity extends Activity {
         if (isRequestingStorage) {
             isRequestingStorage = false;
             if (hasStoragePermission()) {
-                createExternalStorageDirectories();
-                launchPythonSDLActivity();
+                proceedAfterPermissions();
             }
         }
     }
@@ -160,6 +205,7 @@ public class PermissionGateActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        stopPickerHint();
         if (typewriterHandler != null && typewriterRunnable != null) {
             typewriterHandler.removeCallbacks(typewriterRunnable);
         }
@@ -299,8 +345,11 @@ public class PermissionGateActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
+        isSpanish = Locale.getDefault().getLanguage().equalsIgnoreCase("es");
+        gateScale = scaleFactor;
+
         // 1. BUTTON CONTAINER (Lowered vertically for better visual balance)
-        LinearLayout buttonContainer = new LinearLayout(this);
+        buttonContainer = new LinearLayout(this);
         buttonContainer.setOrientation(LinearLayout.VERTICAL);
         buttonContainer.setGravity(Gravity.CENTER_HORIZONTAL);
 
@@ -313,28 +362,7 @@ public class PermissionGateActivity extends Activity {
         buttonParams.topMargin = (int) (180 * scaleFactor);
         buttonContainer.setLayoutParams(buttonParams);
 
-        boolean isSpanish = Locale.getDefault().getLanguage().equalsIgnoreCase("es");
-        String acceptText = isSpanish ? "Aceptar" : "Accept";
-        String denyText = isSpanish ? "Denegar" : "Deny";
-
-        // Accept button triggers consecutive actions: notifications first if needed, then storage
-        View acceptButton = createChoiceButton(acceptText, () -> {
-            playSfx(soundConfirmId, false);
-            onAcceptClicked();
-        });
-
-        View denyButton = createChoiceButton(denyText, () -> {
-            playSfx(soundConfirmId, false);
-            exitApp();
-        });
-
-        // Vertical spacing between buttons (14dp scaled)
-        LinearLayout.LayoutParams btnLayoutParam = (LinearLayout.LayoutParams) acceptButton.getLayoutParams();
-        btnLayoutParam.bottomMargin = (int) (14 * scaleFactor);
-        acceptButton.setLayoutParams(btnLayoutParam);
-
-        buttonContainer.addView(acceptButton);
-        buttonContainer.addView(denyButton);
+        // The buttons of each screen are added by showPage()
         rootLayout.addView(buttonContainer);
 
         // 2. BOTTOM TEXTBOX CONTAINER (Strictly fixed width & height to prevent shifting)
@@ -390,16 +418,18 @@ public class PermissionGateActivity extends Activity {
         textboxContainer.addView(dialogueTextView);
         rootLayout.addView(textboxContainer);
 
+        // A tap outside the buttons finishes the text, goes to the next page or opens the link
+        rootLayout.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_UP) {
+                onScreenTap(event.getRawX(), event.getRawY());
+            }
+            return true;
+        });
+
         setContentView(rootLayout);
 
-        // 3. DIALOGUE TEXT (Strictly accent-free to prevent missing character gaps)
-        if (isSpanish) {
-            fullDialogueText = "Just Natsuki requiere permisos de almacenamiento para gestionar tus partidas, submods y regalos en la memoria externa. Sin este permiso, la aplicacion no puede iniciar.";
-        } else {
-            fullDialogueText = "Just Natsuki requires storage permissions to manage your save data, submods, and gifts in external storage. Without this permission, the application cannot start.";
-        }
-
-        startTypewriterEffect();
+        // 3. DIALOGUE TEXT: the screens of the gate (see the "Screens" section below)
+        showInitialScreen();
     }
 
     private View createChoiceButton(String text, Runnable onClick) {
@@ -479,9 +509,15 @@ public class PermissionGateActivity extends Activity {
     }
 
     private void startTypewriterEffect() {
-        typewriterHandler = new Handler(Looper.getMainLooper());
+        if (typewriterHandler == null) {
+            typewriterHandler = new Handler(Looper.getMainLooper());
+        }
+        // A previous page may still be writing
+        if (typewriterRunnable != null) {
+            typewriterHandler.removeCallbacks(typewriterRunnable);
+        }
         typewriterIndex = 0;
-        dialogueTextView.setText("");
+        setDialogueText("");
 
         // Approximately 35 characters per second (~28ms per character)
         final long delayMillis = 28;
@@ -491,13 +527,87 @@ public class PermissionGateActivity extends Activity {
             public void run() {
                 if (typewriterIndex < fullDialogueText.length()) {
                     typewriterIndex++;
-                    dialogueTextView.setText(fullDialogueText.substring(0, typewriterIndex));
+                    setDialogueText(fullDialogueText.substring(0, typewriterIndex));
                     typewriterHandler.postDelayed(this, delayMillis);
+                } else {
+                    runAfterTyping();
                 }
             }
         };
 
         typewriterHandler.postDelayed(typewriterRunnable, 100);
+    }
+
+    /** Shows the text of the dialogue, with the link (if the page has one) underlined. */
+    private void setDialogueText(String text) {
+        SpannableString spannable = new SpannableString(text);
+        int end = Math.min(linkEnd, text.length());
+        if (linkStart >= 0 && end > linkStart) {
+            spannable.setSpan(new UnderlineSpan(), linkStart, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        dialogueTextView.setText(spannable);
+    }
+
+    private boolean isTypingComplete() {
+        return typewriterIndex >= fullDialogueText.length();
+    }
+
+    private void runAfterTyping() {
+        Runnable action = afterTyping;
+        afterTyping = null;
+        if (action != null) {
+            action.run();
+        }
+    }
+
+    private void onScreenTap(float rawX, float rawY) {
+        if (!isTypingComplete()) {
+            typewriterHandler.removeCallbacks(typewriterRunnable);
+            typewriterIndex = fullDialogueText.length();
+            setDialogueText(fullDialogueText);
+            runAfterTyping();
+        } else if (!tryOpenLink(rawX, rawY) && pageIndex < pages.length - 1) {
+            pageIndex++;
+            showPage();
+        }
+    }
+
+    /**
+     * Opens the browser if the tap was on the link of the page.
+     * The root view takes the touches, so the TextView can't handle the link by itself.
+     */
+    private boolean tryOpenLink(float rawX, float rawY) {
+        if (linkStart < 0 || pageLink == null) {
+            return false;
+        }
+        Layout layout = dialogueTextView.getLayout();
+        if (layout == null) {
+            return false;
+        }
+
+        int[] loc = new int[2];
+        dialogueTextView.getLocationOnScreen(loc);
+        float x = rawX - loc[0] - dialogueTextView.getTotalPaddingLeft();
+        float y = rawY - loc[1] - dialogueTextView.getTotalPaddingTop();
+        if (x < 0 || y < 0) {
+            return false;
+        }
+
+        int line = layout.getLineForVertical((int) y);
+        if (y > layout.getLineBottom(line) + 8 * gateScale || x > layout.getLineRight(line) + 16 * gateScale) {
+            return false;
+        }
+        int offset = layout.getOffsetForHorizontal(line, x);
+        if (offset < linkStart - 1 || offset > linkEnd) {
+            return false;
+        }
+
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pageLink)));
+        } catch (Exception e) {
+            Log.w(TAG, "Could not open " + pageLink, e);
+        }
+        return true;
     }
 
     private boolean hasStoragePermission() {
@@ -531,7 +641,7 @@ public class PermissionGateActivity extends Activity {
         if (needsNotificationPermission()) {
             requestNotificationPermission();
         } else {
-            ensureAppDirectoriesAndLaunch();
+            proceedAfterPermissions();
         }
     }
 
@@ -582,8 +692,7 @@ public class PermissionGateActivity extends Activity {
             if (!hasStoragePermission()) {
                 requestStoragePermission();
             } else {
-                createExternalStorageDirectories();
-                launchPythonSDLActivity();
+                proceedAfterPermissions();
             }
         } else if (requestCode == REQUEST_CODE_LEGACY_PERMISSIONS) {
             boolean allGranted = true;
@@ -594,8 +703,7 @@ public class PermissionGateActivity extends Activity {
                 }
             }
             if (allGranted) {
-                createExternalStorageDirectories();
-                launchPythonSDLActivity();
+                proceedAfterPermissions();
             }
         }
     }
@@ -605,15 +713,287 @@ public class PermissionGateActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_MANAGE_STORAGE) {
             if (hasStoragePermission()) {
-                createExternalStorageDirectories();
-                launchPythonSDLActivity();
+                // Handled here, so onResume() doesn't do it a second time
+                isRequestingStorage = false;
+                proceedAfterPermissions();
+            }
+        } else if (requestCode == REQUEST_CODE_DDLC_ZIP) {
+            pickerOpen = false;
+            stopPickerHint();
+            Uri zip = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+            if (zip != null) {
+                startInstall(zip);
+            } else {
+                // Cancelled: offer the same choice again
+                showPickerScreen(false);
             }
         }
     }
 
-    private void ensureAppDirectoriesAndLaunch() {
+    // ------------------------------------------------------------------------------------
+    // Screens: disclaimer -> permissions -> choose the DDLC zip -> copy -> restart
+    // ------------------------------------------------------------------------------------
+
+    private String t(String spanish, String english) {
+        return isSpanish ? spanish : english;
+    }
+
+    /** Private folder of the app that holds the original files (kept when the app is updated). */
+    private File internalGameDir() {
+        return new File(getFilesDir(), "game");
+    }
+
+    private File publicGameDir() {
+        return new File(new File(Environment.getExternalStorageDirectory(), getAppName()), "game");
+    }
+
+    /**
+     * True when the four files of the original game are installed. The ones that someone
+     * put by hand in the public game folder count too.
+     */
+    private boolean isDdlcReady() {
+        if (InstallerDDLC.isInstalled(internalGameDir())) {
+            return true;
+        }
+        return hasStoragePermission() && InstallerDDLC.hasFiles(publicGameDir());
+    }
+
+    /** Once the permissions are granted: ask for the game files if they are missing, or start. */
+    private void proceedAfterPermissions() {
         createExternalStorageDirectories();
-        launchPythonSDLActivity();
+        if (isDdlcReady()) {
+            launchPythonSDLActivity();
+        } else {
+            showPickerScreen(true);
+        }
+    }
+
+    private void showInitialScreen() {
+        if (!isDdlcReady()) {
+            showDisclaimerScreen();
+        } else {
+            // The game files are there, only the permission is missing
+            showPermissionsScreen();
+        }
+    }
+
+    /** Message 1: disclaimer and where to get the game. */
+    private void showDisclaimerScreen() {
+        showDialogue(new String[] {
+                t("Just Natsuki es una modificaci\u00f3n de fans para Doki Doki Literature Club y no est\u00e1 afiliada con Team Salvato.",
+                        "Just Natsuki is a fan-made mod for Doki Doki Literature Club and is not affiliated with Team Salvato."),
+                t("Este port para Android est\u00e1 pensado para jugarse \u00fanicamente tras haber completado el juego oficial, ya que contiene spoilers importantes.",
+                        "This Android port is meant to be played only after completing the original game, since it contains major spoilers for it."),
+                t("Siguiendo las directrices de propiedad intelectual de Team Salvato, esta aplicaci\u00f3n no incluye archivos del juego base ni los descarga por ti.",
+                        "Following Team Salvato's IP guidelines, this app does not include the files of the base game, nor does it download them for you."),
+                t("Para continuar debes aportar el zip de tu propia copia oficial, que puedes obtener gratis en:\n" + DDLC_URL,
+                        "To continue, you must provide the zip of your own official copy, which you can get for free at:\n" + DDLC_URL)
+        }, DDLC_URL,
+                new Choice(t("Ya tengo DDLC", "I already have DDLC"), () -> {
+                    // The storage permission goes first, as the files are copied right after
+                    if (hasStoragePermission()) {
+                        proceedAfterPermissions();
+                    } else {
+                        showPermissionsScreen();
+                    }
+                }),
+                new Choice(t("Salir", "Exit"), this::exitApp));
+    }
+
+    /** Message 2: why the storage permission is needed. */
+    private void showPermissionsScreen() {
+        showDialogue(new String[] {
+                t("Just Natsuki requiere permisos de almacenamiento para gestionar tus partidas, submods y regalos en la memoria externa. Sin este permiso, la aplicaci\u00f3n no puede iniciar.",
+                        "Just Natsuki requires storage permissions to manage your save data, submods, and gifts in external storage. Without this permission, the application cannot start.")
+        }, null,
+                // Accept triggers consecutive actions: notifications first if needed, then storage
+                new Choice(t("Aceptar", "Accept"), this::onAcceptClicked),
+                new Choice(t("Denegar", "Deny"), this::exitApp));
+    }
+
+    /**
+     * Asks for the DDLC zip. While the file chooser of the system is open the dialogue stays
+     * empty. If the user cancels it, the buttons let them try again.
+     */
+    private void showPickerScreen(boolean openAutomatically) {
+        if (installing || pickerOpen) {
+            return;
+        }
+
+        if (openAutomatically) {
+            showDialogue(new String[] { "" }, null);
+            launchZipPicker();
+            return;
+        }
+
+        showDialogue(new String[] {
+                t("Para continuar necesitas el zip oficial de DDLC (ddlc-win.zip o ddlc-mac.zip).",
+                        "To continue you need the official DDLC zip (ddlc-win.zip or ddlc-mac.zip).")
+        }, null,
+                new Choice(t("Elegir archivo", "Choose file"), this::launchZipPicker),
+                new Choice(t("Salir", "Exit"), this::exitApp));
+    }
+
+    private String pickerMessage() {
+        return t("Seleccione ddlc-win.zip o ddlc-mac.zip por favor.",
+                "Please select ddlc-win.zip or ddlc-mac.zip.");
+    }
+
+    private void startPickerHint() {
+        stopPickerHint();
+        pickerHint = Toast.makeText(this, pickerMessage(), Toast.LENGTH_LONG);
+        pickerHint.show();
+    }
+
+    private void stopPickerHint() {
+        if (pickerHint != null) {
+            pickerHint.cancel();
+            pickerHint = null;
+        }
+    }
+
+    private void launchZipPicker() {
+        if (installing || pickerOpen || isFinishing()) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            // Some file managers don't call a zip application/zip, and would grey it out
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/octet-stream"
+            });
+
+            Intent chooser = Intent.createChooser(intent, pickerMessage());
+            pickerOpen = true;
+            startPickerHint();
+            startActivityForResult(chooser, REQUEST_CODE_DDLC_ZIP);
+        } catch (Exception e) {
+            pickerOpen = false;
+            stopPickerHint();
+            Log.w(TAG, "Could not open the file chooser", e);
+            showPickerScreen(false);
+        }
+    }
+
+    /** Copies the game files out of the zip in a thread, as it takes a few seconds. */
+    private void startInstall(final Uri zip) {
+        installing = true;
+        showDialogue(new String[] {
+                t("Estamos empaquetando todo, espere unos momentos por favor...",
+                        "We are packing everything, please wait a moment...")
+        }, null);
+
+        final File gameDir = internalGameDir();
+        new Thread(() -> {
+            // The installer may open the zip more than once
+            InstallerDDLC.Source source = () -> {
+                InputStream in = getContentResolver().openInputStream(zip);
+                if (in == null) {
+                    throw new IOException("Can't open " + zip);
+                }
+                return in;
+            };
+
+            InstallerDDLC.Result result = InstallerDDLC.install(source, gameDir, null);
+            if (InstallerDDLC.lastError != null) {
+                Log.w(TAG, "DDLC install: " + result + ": " + InstallerDDLC.lastError);
+            }
+            runOnUiThread(() -> onInstallFinished(result));
+        }, "ddlc-install").start();
+    }
+
+    private void onInstallFinished(InstallerDDLC.Result result) {
+        installing = false;
+        if (isFinishing()) {
+            return;
+        }
+
+        switch (result) {
+            case OK:
+                showDialogue(new String[] { t("Instalaci\u00f3n completa.", "Installation complete.") }, null);
+                // The game doesn't start in this run: the app restarts in a new process, and
+                // the next run finds everything installed and starts the game
+                afterTyping = () -> typewriterHandler.postDelayed(
+                        () -> RestartActivity.restart(this), RESTART_DELAY_MS);
+                break;
+            case NO_SPACE:
+                showRetryScreen(t("No hay espacio suficiente en el almacenamiento. Libera unos 250 MB y vuelve a intentarlo.",
+                        "There is not enough storage space. Free about 250 MB and try again."));
+                break;
+            case WRITE_FAILED:
+                showRetryScreen(t("No se pudieron guardar los archivos del juego. Reinicia tu dispositivo y vuelve a intentarlo.",
+                        "The game files could not be saved. Restart your device and try again."));
+                break;
+            case UNREADABLE:
+                showRetryScreen(t("No se pudo leer ese archivo. Si est\u00e1 en la nube, desc\u00e1rgalo primero a tu dispositivo.",
+                        "That file could not be read. If it is in the cloud, download it to your device first."));
+                break;
+            default:
+                showRetryScreen(t("Ese archivo no es un zip oficial de DDLC, o fue modificado. Desc\u00e1rgalo de nuevo desde:\n" + DDLC_URL,
+                        "That file is not an official DDLC zip, or it was changed. Download it again from:\n" + DDLC_URL));
+                break;
+        }
+    }
+
+    private void showRetryScreen(String message) {
+        showDialogue(new String[] { message }, DDLC_URL,
+                new Choice(t("Elegir otro archivo", "Choose another file"), this::launchZipPicker),
+                new Choice(t("Salir", "Exit"), this::exitApp));
+    }
+
+    /**
+     * Shows a screen: pages of dialogue (a tap goes to the next one) and, on the last one,
+     * the buttons.
+     * @param link text inside the pages that opens the browser when tapped, or null
+     */
+    private void showDialogue(String[] newPages, String link, Choice... choices) {
+        pages = newPages;
+        pageIndex = 0;
+        pageChoices = choices;
+        pageLink = link;
+        showPage();
+    }
+
+    private void showPage() {
+        fullDialogueText = pages[pageIndex];
+        afterTyping = null;
+
+        linkStart = -1;
+        linkEnd = -1;
+        if (pageLink != null) {
+            linkStart = fullDialogueText.indexOf(pageLink);
+            if (linkStart >= 0) {
+                linkEnd = linkStart + pageLink.length();
+            }
+        }
+
+        buttonContainer.removeAllViews();
+        if (pageIndex == pages.length - 1) {
+            addChoiceButtons(pageChoices);
+        }
+
+        startTypewriterEffect();
+    }
+
+    private void addChoiceButtons(Choice[] choices) {
+        for (int i = 0; i < choices.length; i++) {
+            final Choice choice = choices[i];
+            View button = createChoiceButton(choice.text, () -> {
+                playSfx(soundConfirmId, false);
+                choice.action.run();
+            });
+            if (i < choices.length - 1) {
+                // Vertical spacing between buttons (14dp scaled)
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) button.getLayoutParams();
+                lp.bottomMargin = (int) (14 * gateScale);
+                button.setLayoutParams(lp);
+            }
+            buttonContainer.addView(button);
+        }
     }
 
     private void createExternalStorageDirectories() {
