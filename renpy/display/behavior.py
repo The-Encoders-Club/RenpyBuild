@@ -30,6 +30,11 @@ from renpy.display.render import render, Render
 import pygame_sdl2 as pygame
 
 import math
+import time
+
+# Smallest size, in virtual pixels, of the area that a finger can tap to edit a text input
+TOUCH_INPUT_MIN_WIDTH = 360
+TOUCH_INPUT_MIN_HEIGHT = 60
 
 
 def compile_event(key, keydown):
@@ -705,6 +710,8 @@ class Button(renpy.display.layout.Window):
             st, self.time_policy_data = self.style.time_policy(st, self.time_policy_data, self.style)
 
         rv = super(Button, self).render(width, height, st, at)
+        self.button_width = rv.width
+        self.button_height = rv.height
 
         if self.clicked:
 
@@ -823,6 +830,9 @@ class Button(renpy.display.layout.Window):
 
             rv = run(action)
 
+            if getattr(renpy, "android", False):
+                renpy.display.focus.clear_focus()
+
             if rv is not None:
                 return rv
             else:
@@ -840,6 +850,17 @@ class Button(renpy.display.layout.Window):
             rv = super(Button, self).event(ev, x, y, st)
             if rv is not None:
                 return rv
+
+        if getattr(renpy, "android", False):
+            if ev.type == pygame.MOUSEMOTION:
+                bw = getattr(self, "button_width", None)
+                bh = getattr(self, "button_height", None)
+                if bw is not None and bh is not None:
+                    if x < 0 or x >= bw or y < 0 or y >= bh:
+                        if self.is_focused():
+                            self.unfocus()
+                            renpy.display.focus.clear_focus()
+                            renpy.display.render.redraw(self, 0)
 
         if (self.keysym is not None) and (self.clicked is not None):
             if map_event(ev, self.keysym):
@@ -884,8 +905,18 @@ class Button(renpy.display.layout.Window):
         if (self.clicked is not None) and map_event(ev, "button_alternate_ignore"):
             raise renpy.display.core.IgnoreEvent()
 
+        if getattr(renpy, "android", False):
+            if ev.type == pygame.MOUSEBUTTONDOWN and getattr(ev, "button", None) == 1:
+                self.touch_down_time = time.time()
+
         # If clicked,
         if (self.clicked is not None) and map_event(ev, "button_select"):
+            if getattr(renpy, "android", False):
+                down_t = getattr(self, "touch_down_time", None)
+                self.touch_down_time = None
+                if down_t is not None and (time.time() - down_t) > 0.5:
+                    renpy.display.focus.clear_focus()
+                    raise renpy.display.core.IgnoreEvent()
             return handle_click(self.clicked)
 
         if (self.alternate is not None) and map_event(ev, "button_alternate"):
@@ -1083,7 +1114,10 @@ class Input(renpy.text.text.Text):  # @UndefinedVariable
 
         self.changed = changed
 
-        self.editable = editable
+        if getattr(renpy, "android", False):
+            self.editable = False
+        else:
+            self.editable = editable
         self.pixel_width = pixel_width
 
         caretprops = { 'color' : None }
@@ -1210,6 +1244,28 @@ class Input(renpy.text.text.Text):  # @UndefinedVariable
 
         self.old_caret_pos = self.caret_pos
 
+        # On Android: tap inside input hitbox acts as an interactive button
+        if getattr(renpy, "android", False):
+            if ev.type == pygame.MOUSEBUTTONUP and getattr(ev, "button", None) == 1:
+                hit_x, hit_y, hit_w, hit_h = getattr(self, "hitbox", (0, 0, 0, 0))
+                if hit_x <= x < hit_x + hit_w and hit_y <= y < hit_y + hit_h:
+                    sound = getattr(getattr(renpy.store, "gui", None), "activate_sound", None)
+                    is_kb_shown = False
+                    if hasattr(pygame.key, "is_screen_keyboard_shown"):
+                        is_kb_shown = pygame.key.is_screen_keyboard_shown()
+                    if sound and not is_kb_shown:
+                        renpy.exports.play(sound)
+                    self.editable = True
+                    self.update_text(self.content, True)
+                    pygame.key.start_text_input()
+                    renpy.display.render.redraw(self, 0)
+                else:
+                    if self.editable:
+                        self.editable = False
+                        self.update_text(self.content, False)
+                        pygame.key.stop_text_input()
+                        renpy.display.render.redraw(self, 0)
+
         if not self.editable:
             return None
 
@@ -1228,6 +1284,12 @@ class Input(renpy.text.text.Text):  # @UndefinedVariable
             raise renpy.display.core.IgnoreEvent()
 
         elif map_event(ev, "input_enter"):
+
+            if getattr(renpy, "android", False):
+                self.editable = False
+                self.update_text(self.content, False)
+                pygame.key.stop_text_input()
+                renpy.display.render.redraw(self, 0)
 
             content = self.content
 
@@ -1319,6 +1381,29 @@ class Input(renpy.text.text.Text):  # @UndefinedVariable
 
     def render(self, width, height, st, at):
         rv = super(Input, self).render(width, height, st, at)
+
+        if getattr(renpy, "android", False):
+            # Touch hitbox: the rendered text grown evenly on every side up to a finger sized minimum,
+            # never to the space the container offers, or it would cover the buttons around the box
+            hit_w = int(max(rv.width, self.pixel_width or 0, TOUCH_INPUT_MIN_WIDTH))
+            hit_h = int(max(rv.height, TOUCH_INPUT_MIN_HEIGHT))
+            hit_x = -(hit_w - rv.width) // 2
+            hit_y = -(hit_h - rv.height) // 2
+
+            # An input whose maximum size is smaller than the finger sized minimum (a search bar next to
+            # other buttons) gets a tap area of that size, from the start of the text and centered on its
+            # height, so it never goes outside its box. A larger maximum, like the one every input inherits
+            # from the style of the game, changes nothing.
+            xmax = getattr(self.style, "xmaximum", None)
+            ymax = getattr(self.style, "ymaximum", None)
+            if isinstance(xmax, (int, long)) and not isinstance(xmax, bool) and 0 < xmax < hit_w:
+                hit_x, hit_w = 0, int(xmax)
+            if isinstance(ymax, (int, long)) and not isinstance(ymax, bool) and 0 < ymax < hit_h:
+                hit_h = int(ymax)
+                hit_y = -(hit_h - rv.height) // 2
+
+            self.hitbox = (hit_x, hit_y, hit_w, hit_h)
+            rv.add_focus(self, None, hit_x, hit_y, hit_w, hit_h)
 
         if self.editable:
             rv.text_input = True
