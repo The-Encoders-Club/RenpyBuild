@@ -27,6 +27,7 @@ import renpy.test
 
 import renpy.game as game
 
+import gc
 import os
 import sys
 import time
@@ -173,6 +174,59 @@ def choose_variants():
         import android  # @UnresolvedImport
         import math
         import pygame_sdl2 as pygame
+        # Transparently protect pygame_sdl2.event.get and event.clear from Python 2 long type bug
+        try:
+            import pygame_sdl2.event as _py_event
+            _orig_event_get = _py_event.get
+            _orig_event_clear = _py_event.clear
+
+            def _safe_event_get(t=None):
+                if isinstance(t, (int, long)):
+                    t = [t]
+                return _orig_event_get(t)
+
+            def _safe_event_clear(t=None):
+                if isinstance(t, (int, long)):
+                    t = [t]
+                return _orig_event_clear(t)
+
+            _py_event.get = _safe_event_get
+            _py_event.clear = _safe_event_clear
+            pygame.event.get = _safe_event_get
+            pygame.event.clear = _safe_event_clear
+        except Exception:
+            pass
+
+        # Transparent fallback wrapper for pygame.image.load to resolve via renpy.loader
+        # when submods request images that reside in the APK or have casing variances.
+        try:
+            _orig_pygame_image_load = pygame.image.load
+            def _safe_pygame_image_load(f, *args, **kwargs):
+                try:
+                    return _orig_pygame_image_load(f, *args, **kwargs)
+                except Exception:
+                    if isinstance(f, (str, unicode)):
+                        rel = f.replace("\\", "/")
+                        if getattr(renpy.config, "gamedir", None):
+                            gdir = renpy.config.gamedir.replace("\\", "/").rstrip("/") + "/"
+                            if rel.startswith(gdir):
+                                rel = rel[len(gdir):]
+                        if getattr(renpy.config, "basedir", None):
+                            bdir = renpy.config.basedir.replace("\\", "/").rstrip("/") + "/"
+                            if rel.startswith(bdir):
+                                rel = rel[len(bdir):]
+                        if rel.startswith("game/"):
+                            rel = rel[5:]
+                        try:
+                            if renpy.loader.loadable(rel):
+                                f_obj = renpy.loader.load(rel)
+                                return _orig_pygame_image_load(f_obj, *args, **kwargs)
+                        except Exception:
+                            pass
+                    raise
+            pygame.image.load = _safe_pygame_image_load
+        except Exception:
+            pass
 
         from jnius import autoclass  # @UnresolvedImport
 
@@ -241,7 +295,45 @@ def choose_variants():
         renpy.config.variants.insert(0, 'large')
 
 
+def ensure_cacert(target, read_asset):
+    """
+    Makes sure the cacert.pem of the game is on the storage, because the native OpenSSL needs a real file.
+
+    The loader looks for a file on the disk before it looks in the apk, so the original has to be read BEFORE
+    the file is created: creating it first made the loader find the new empty file and copy 0 bytes. A cacert.pem
+    that is already empty (made that way) is deleted and made again.
+
+    IN:
+        target - path of the cacert.pem on the storage
+        read_asset - function that returns the bytes of the original, or None if there is none
+
+    OUT:
+        True if the file was written
+    """
+    if os.path.isfile(target) and os.path.getsize(target) == 0:
+        os.remove(target)
+
+    if os.path.exists(target):
+        return False
+
+    data = read_asset()
+    if not data:
+        return False
+
+    target_dir = os.path.dirname(target)
+    if not os.path.exists(target_dir):
+        os.makedirs(target_dir, 0o777)
+
+    with open(target, "wb") as f:
+        f.write(data)
+
+    return True
+
+
 def main():
+
+    # Startup creates a lot of objects, so collecting less often makes it faster.
+    gc.set_threshold(*renpy.config.gc_thresholds)
 
     log_clock("Bootstrap to the start of init.init")
 
@@ -276,33 +368,250 @@ def main():
         renpy.config.commondir = None
 
     if renpy.android:
-        public_base = os.environ.get("ANDROID_OLD_PUBLIC", "")
+        public_base = os.environ.get("ANDROID_PUBLIC_MOD") or os.environ.get("ANDROID_OLD_PUBLIC") or os.environ.get("ANDROID_PUBLIC", "")
         public_gamedir = os.path.join(public_base, "game") if public_base else None
-        if public_gamedir and os.path.isdir(public_gamedir):
-            renpy.config.searchpath = [ public_gamedir, renpy.config.gamedir ]
-        else:
-            renpy.config.searchpath = [ renpy.config.gamedir ]
+        internal_gamedir = os.path.join(os.environ.get("ANDROID_PRIVATE", ""), "game")
+
+        if public_gamedir:
+            renpy.config.renpy_base = public_base
+            renpy.config.basedir = public_base
+            renpy.config.gamedir = public_gamedir
+            game.basepath = public_gamedir
+            if not os.path.exists(public_gamedir):
+                try:
+                    os.makedirs(public_gamedir, 0o777)
+                except Exception:
+                    pass
+
+        searchpath = [ renpy.config.gamedir ]
+        if internal_gamedir and os.path.isdir(internal_gamedir) and internal_gamedir != renpy.config.gamedir:
+            searchpath.append(internal_gamedir)
+        renpy.config.searchpath = searchpath
         renpy.config.commondir = None
+
+        # The python code of the game (os.listdir, os.path.exists, open) sees the game folder inside the
+        # apk as part of the public one, as the loader of the engine already does.
+        try:
+            renpy.loader.join_apk_and_public_game_folders(
+                [ renpy.config.gamedir, os.path.join(renpy.config.basedir, "game") ])
+        except Exception as e:
+            print("Could not join the apk and public game folders:", repr(e))
+
+        # Add parent of cachedir to searchpath so renpy.loader.load("cache/...") finds files in native Android cache
+        if getattr(renpy.config, "cachedir", None):
+            cache_parent = os.path.dirname(renpy.config.cachedir)
+            cache_folder = os.path.basename(renpy.config.cachedir)
+            if cache_folder == "cache" and cache_parent not in renpy.config.searchpath:
+                renpy.config.searchpath.append(cache_parent)
+
+        # Clean conflicting/incomplete shims from Android internal lib/python2.7 (e.g. html from future, system certifi)
+        import shutil
+        internal_lib = os.path.join(os.environ.get("ANDROID_PRIVATE", ""), "lib", "python2.7")
+        if os.path.isdir(internal_lib):
+            for ghost in ("html", "certifi"):
+                ghost_path = os.path.join(internal_lib, ghost)
+                if os.path.isdir(ghost_path):
+                    try:
+                        shutil.rmtree(ghost_path)
+                    except Exception:
+                        pass
+        for ghost in ("html", "certifi"):
+            if ghost in sys.modules:
+                del sys.modules[ghost]
+
+        # On Android, preload and protect native system ssl module before project packages can shadow it with PC dummy
+        if renpy.android:
+            try:
+                import ssl
+            except Exception:
+                pass
+
+        # Ensure Root-level lib, mod core python-packages, and Submod libraries have priority in sys.path
+        project_lib_dirs = [ ]
+
+        # 1. Root-level lib folder (outside game/)
+        if getattr(renpy.config, "basedir", None):
+            root_lib = os.path.join(renpy.config.basedir, "lib")
+            if os.path.isdir(root_lib):
+                project_lib_dirs.append(root_lib)
+
+        # 2. mod core python-packages
+        mod_py_pkgs = os.path.join(renpy.config.gamedir, "python-packages")
+        if os.path.isdir(mod_py_pkgs):
+            project_lib_dirs.append(mod_py_pkgs)
+        if internal_gamedir:
+            internal_py_pkgs = os.path.join(internal_gamedir, "python-packages")
+            if os.path.isdir(internal_py_pkgs):
+                project_lib_dirs.append(internal_py_pkgs)
+
+        # 3. Submod bundled Python libraries
+        for sm_dir_name in ("Submods", "submods"):
+            sm_base = os.path.join(renpy.config.gamedir, sm_dir_name)
+            if os.path.isdir(sm_base):
+                try:
+                    for sm in os.listdir(sm_base):
+                        sm_path = os.path.join(sm_base, sm)
+                        if os.path.isdir(sm_path):
+                            for lib_cand in ("lib", "python-packages", "pythonlib"):
+                                candidate = os.path.join(sm_path, lib_cand)
+                                if os.path.isdir(candidate):
+                                    project_lib_dirs.append(candidate)
+                except Exception:
+                    pass
+
+        for p_lib in reversed(project_lib_dirs):
+            if p_lib in sys.path:
+                sys.path.remove(p_lib)
+            sys.path.insert(0, p_lib)
+
+        # Ensure native ssl is active and has SSLContext on Android
+        if renpy.android:
+            try:
+                import ssl
+                if not hasattr(ssl, "SSLContext"):
+                    import imp
+                    native_lib = os.path.join(os.environ.get("ANDROID_PRIVATE", ""), "lib", "python2.7")
+                    f_mod, p_mod, d_mod = imp.find_module("ssl", [native_lib])
+                    sys.modules["ssl"] = imp.load_module("ssl", f_mod, p_mod, d_mod)
+            except Exception:
+                pass
+
+        # On Android, C extension modules (_ssl, _hashlib, _ctypes...) are linked into librenpython.so,
+        # so they have no __file__. Point it to that library, so submods doing ctypes.CDLL(module.__file__)
+        # (e.g. to call OpenSSL) load the library that really holds those symbols
+        if renpy.android:
+            try:
+                native_so = None
+                with open("/proc/self/maps") as maps:
+                    for line in maps:
+                        path = line.strip().split(" ")[-1]
+                        if path.endswith("/librenpython.so") and os.path.isfile(path):
+                            native_so = path
+                            break
+
+                if native_so is not None:
+                    core_modules = ("__builtin__", "__main__", "sys", "exceptions", "imp", "marshal", "gc", "signal", "zipimport")
+                    for mod_name in sys.builtin_module_names:
+                        if mod_name in core_modules:
+                            continue
+                        try:
+                            mod = __import__(mod_name)
+                            if not hasattr(mod, "__file__"):
+                                mod.__file__ = native_so
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
+        # Provide universal _replace_charref in html module for submods (e.g. mistune in Say Something)
+        try:
+            import html
+            if not hasattr(html, "_replace_charref"):
+                _invalid_charrefs = {
+                    0x00: u'\ufffd', 0x0d: u'\r', 0x80: u'\u20ac', 0x81: u'\x81', 0x82: u'\u201a',
+                    0x83: u'\u0192', 0x84: u'\u201e', 0x85: u'\u2026', 0x86: u'\u2020', 0x87: u'\u2021',
+                    0x88: u'\u02c6', 0x89: u'\u2030', 0x8a: u'\u0160', 0x8b: u'\u2039', 0x8c: u'\u0152',
+                    0x8d: u'\x8d', 0x8e: u'\u017d', 0x8f: u'\x8f', 0x90: u'\x90', 0x91: u'\u2018',
+                    0x92: u'\u2019', 0x93: u'\u201c', 0x94: u'\u201d', 0x95: u'\u2022', 0x96: u'\u2013',
+                    0x97: u'\u2014', 0x98: u'\u02dc', 0x99: u'\u2122', 0x9a: u'\u0161', 0x9b: u'\u203a',
+                    0x9c: u'\u0153', 0x9d: u'\x9d', 0x9e: u'\u017e', 0x9f: u'\u0178',
+                }
+                def _fallback_replace_charref(s):
+                    val = s.group(1)
+                    if val.startswith('#'):
+                        try:
+                            num = int(val[2:], 16) if len(val) > 1 and val[1] in 'xX' else int(val[1:])
+                            if num in _invalid_charrefs:
+                                return _invalid_charrefs[num]
+                            if 0xD800 <= num <= 0xDFFF or num > 0x10FFFF:
+                                return u'\uFFFD'
+                            return unichr(num)
+                        except Exception:
+                            return s.group(0)
+                    else:
+                        try:
+                            import htmlentitydefs
+                            if val in htmlentitydefs.name2codepoint:
+                                return unichr(htmlentitydefs.name2codepoint[val])
+                        except Exception:
+                            pass
+                        return u'&' + val
+                html._replace_charref = _fallback_replace_charref
+        except Exception:
+            pass
+
+
 
     # Load Ren'Py extensions.
     for dir in renpy.config.searchpath:  # @ReservedAssignment
-        for fn in os.listdir(dir):
-            if fn.lower().endswith(".rpe"):
-                load_rpe(dir + "/" + fn)
+        if os.path.isdir(dir):
+            for fn in os.listdir(dir):
+                if fn.lower().endswith(".rpe"):
+                    load_rpe(dir + "/" + fn)
 
     # The basename is the final component of the path to the gamedir.
-    for i in sorted(os.listdir(renpy.config.gamedir)):
+    # On Android the .rpa of the original game are installed in the game folder of the app
+    # (private storage), next to the public one, so both are looked at
+    archive_dirs = [ renpy.config.gamedir ]
+    if renpy.android:
+        archive_dirs.append(os.path.join(os.environ.get("ANDROID_PRIVATE", ""), "game"))
 
-        if not i.endswith(".rpa"):
+    found_archive = False
+    for archive_dir in archive_dirs:
+        if not os.path.isdir(archive_dir):
             continue
 
-        i = i[:-4]
-        renpy.config.archives.append(i)
+        found_archive = True
+        for i in sorted(os.listdir(archive_dir)):
 
-    renpy.config.archives.reverse()
+            if not i.endswith(".rpa"):
+                continue
+
+            i = i[:-4]
+            if i not in renpy.config.archives:
+                renpy.config.archives.append(i)
+
+    if found_archive:
+        renpy.config.archives.reverse()
 
     # Initialize archives.
     renpy.loader.index_archives()
+
+    if renpy.android:
+        # Guarantee physical cacert.pem on storage for native OpenSSL SSLContext
+        try:
+            cacert_target = os.path.join(renpy.config.gamedir, "python-packages", "certifi", "cacert.pem")
+            cacert_asset = "python-packages/certifi/cacert.pem"
+            ensure_cacert(
+                cacert_target,
+                lambda: renpy.loader.load(cacert_asset).read() if renpy.loader.loadable(cacert_asset) else None
+            )
+        except Exception:
+            pass
+
+        # Code that opens https with the default context (urllib2.urlopen, as the Submod Updater Plugin does)
+        # gets the default verify paths of OpenSSL, which point nowhere on Android, so every request fails with
+        # CERTIFICATE_VERIFY_FAILED. Code that passes a cafile itself (MAICA) is not affected. The default
+        # context also loads the bundle that comes with the game, so any submod can reach https as it would on PC.
+        try:
+            import ssl
+            _cacert_default = os.path.join(renpy.config.gamedir, "python-packages", "certifi", "cacert.pem")
+            if hasattr(ssl, "SSLContext") and not getattr(ssl.SSLContext.load_default_certs, "_apk_cacert", False):
+                os.environ.setdefault("SSL_CERT_FILE", _cacert_default)
+                _orig_load_default_certs = ssl.SSLContext.load_default_certs
+
+                def _load_default_certs_with_cacert(self, purpose=ssl.Purpose.SERVER_AUTH):
+                    _orig_load_default_certs(self, purpose)
+                    if purpose == ssl.Purpose.SERVER_AUTH and os.path.exists(_cacert_default):
+                        try:
+                            self.load_verify_locations(cafile=_cacert_default)
+                        except Exception:
+                            pass
+
+                _load_default_certs_with_cacert._apk_cacert = True
+                ssl.SSLContext.load_default_certs = _load_default_certs_with_cacert
+        except Exception:
+            pass
 
     # Start auto-loading.
     renpy.loader.auto_init()
@@ -473,6 +782,21 @@ def main():
         # Make a clean copy of the store.
         renpy.python.make_clean_stores()
         log_clock("Making clean stores")
+
+        # One full collection when the game is loaded (if config.startup_full_gc is true), then the thresholds
+        # the game runs with.
+        if renpy.config.startup_full_gc:
+            gc.collect(2)
+
+            if gc.garbage:
+                del gc.garbage[:]
+
+        if renpy.config.manage_gc:
+            gc.set_threshold(*renpy.config.gc_thresholds)
+        else:
+            gc.set_threshold(700, 10, 10)
+
+        log_clock("Initial gc")
 
         # (Perhaps) Initialize graphics.
         if not game.interface:
