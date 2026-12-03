@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Checkout Ren'Py 6 Engine (branch tan)
+      - name: Checkout Ren'Py 6 Engine (branch natsuki)
         uses: actions/checkout@v4
         with:
           path: renpy
