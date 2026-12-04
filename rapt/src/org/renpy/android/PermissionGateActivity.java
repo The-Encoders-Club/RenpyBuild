@@ -786,8 +786,8 @@ public class PermissionGateActivity extends Activity {
                         "This Android port is meant to be played only after completing the original game, since it contains major spoilers for it."),
                 t("Siguiendo las directrices de propiedad intelectual de Team Salvato, esta aplicaci\u00f3n no incluye archivos del juego base ni los descarga por ti.",
                         "Following Team Salvato's IP guidelines, this app does not include the files of the base game, nor does it download them for you."),
-                t("Para continuar debes aportar el zip de tu propia copia oficial, que puedes obtener gratis en:\n" + DDLC_URL,
-                        "To continue, you must provide the zip of your own official copy, which you can get for free at:\n" + DDLC_URL)
+                t("Para continuar debes aportar el zip de tu propia copia oficial, que puedes obtener gratis en: " + DDLC_URL,
+                        "To continue, you must provide the zip of your own official copy, which you can get for free at: " + DDLC_URL)
         }, DDLC_URL,
                 new Choice(t("Ya tengo DDLC", "I already have DDLC"), () -> {
                     // The storage permission goes first, as the files are copied right after
@@ -933,8 +933,8 @@ public class PermissionGateActivity extends Activity {
                         "That file could not be read. If it is in the cloud, download it to your device first."));
                 break;
             default:
-                showRetryScreen(t("Ese archivo no es un zip oficial de DDLC, o fue modificado. Desc\u00e1rgalo de nuevo desde:\n" + DDLC_URL,
-                        "That file is not an official DDLC zip, or it was changed. Download it again from:\n" + DDLC_URL));
+                showRetryScreen(t("Ese archivo no es un zip oficial de DDLC, o fue modificado. Desc\u00e1rgalo de nuevo desde: " + DDLC_URL,
+                        "That file is not an official DDLC zip, or it was changed. Download it again from: " + DDLC_URL));
                 break;
         }
     }
