@@ -16,5 +16,6 @@
 **.exe
 **.dll
 **.pyd
+**.keystore
 **/ssl/linux/**
 **/ssl/mac/**
