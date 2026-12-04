@@ -557,6 +557,18 @@ COPIED = [
     "renpyandroid/src/main/jniLibs",
 ]
 
+# Directories of the app that belong to the branch of the SDK. They're replaced
+# on each build, so nothing from the previous branch stays in the project.
+BRANCH_DIRECTORIES = [
+    "app/src/main/java",
+    "app/src/main/res/drawable",
+    "app/src/main/res/drawable-nodpi",
+    "app/src/main/res/raw",
+]
+
+ANDROID_SOURCES = "src/org/renpy/android"
+PROJECT_SOURCES = "project/renpyandroid/src/main/java/org/renpy/android"
+
 
 def copy_project(update_always=False):
     """
@@ -616,6 +628,39 @@ def copy_libs():
             shutil.rmtree(project)
 
         shutil.copytree(prototype, project)
+
+def copy_branch_sources():
+    """
+    Copies the Java and the resources of the branch of the SDK into the project,
+    each time a build occurs. Git doesn't touch the project when the branch
+    changes, as it's ignored.
+    """
+
+    for i in BRANCH_DIRECTORIES:
+        project = plat.path("project/" + i)
+        prototype = plat.path("prototype/" + i)
+
+        if os.path.exists(project):
+            shutil.rmtree(project)
+
+        if os.path.exists(prototype):
+            shutil.copytree(prototype, project)
+
+    sources = plat.path(ANDROID_SOURCES)
+    destination = plat.path(PROJECT_SOURCES)
+
+    if not os.path.isdir(destination):
+        os.makedirs(destination)
+
+    for fn in os.listdir(sources):
+
+        # Constants.java is generated from its template, and the downloader of
+        # expansion files isn't part of the project.
+        if not fn.endswith(".java") or fn == "Constants.java" or fn.startswith("Downloader"):
+            continue
+
+        shutil.copy(os.path.join(sources, fn), os.path.join(destination, fn))
+
 
 def size_tree(dn):
     """
@@ -742,6 +787,8 @@ def build(iface, directory, base=None, install=False, bundle=False, launch=False
     copy_project(config.update_always)
 
     copy_libs()
+
+    copy_branch_sources()
 
     if config.update_keystores:
         update_project_keys(base)
