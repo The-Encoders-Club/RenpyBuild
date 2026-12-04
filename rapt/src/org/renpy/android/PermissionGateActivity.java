@@ -1005,8 +1005,10 @@ public class PermissionGateActivity extends Activity {
                     "",
                     "game",
                     "game/saves",
-                    "game/Submods",
-                    "characters"
+                    "game/submods",
+                    "characters",
+                    "custom_outfits",
+                    "custom_wearables"
             };
 
             for (String sub : dirsToCreate) {
