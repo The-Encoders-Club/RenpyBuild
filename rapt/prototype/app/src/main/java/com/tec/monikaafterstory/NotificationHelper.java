@@ -505,6 +505,8 @@ public class NotificationHelper {
                 // --- Path A: Exact alarm ---
                 Intent intent = new Intent(context, ExactAlarmReceiver.class);
                 intent.setAction(ACTION_TRIGGER_NOTIF);
+                // Delivers the wake-up with foreground priority
+                intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
                 intent.putExtra("title", title);
                 intent.putExtra("message", message);
                 intent.putExtra("action1_label", action1);
@@ -792,6 +794,8 @@ public class NotificationHelper {
             if (canScheduleExact) {
                 Intent intent = new Intent(context, ExactAlarmReceiver.class);
                 intent.setAction(ACTION_TRIGGER_NOTIF);
+                // Delivers the wake-up with foreground priority
+                intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
                 intent.putExtra("title", title);
                 intent.putExtra("message", message);
                 intent.putExtra("action1_label", action1);
