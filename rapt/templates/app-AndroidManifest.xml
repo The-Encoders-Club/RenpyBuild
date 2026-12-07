@@ -63,6 +63,22 @@
             android:resource="@xml/file_paths" />
     </provider>
 
+    <!-- Scheduled notifications: the alarm shows them, and the reply button of the interactive ones starts the follow-ups.
+         WorkManager (a dependency of the app) runs the backup of the alarm and reschedules it after a reboot -->
+    <receiver android:name="com.tec.justnatsuki.ExactAlarmReceiver" android:exported="false" />
+    <receiver android:name="com.tec.justnatsuki.NotificationActionReceiver" android:exported="false" />
+
+    <!-- WorkManager runs the backup of the scheduled notifications as a foreground service when the system asks for it -->
+    <service
+        android:name="androidx.work.impl.foreground.SystemForegroundService"
+        android:foregroundServiceType="specialUse"
+        android:exported="false"
+        tools:node="merge">
+        <property
+            android:name="android.app.PROPERTY_SPECIAL_USE_FGS_TYPE"
+            android:value="Delivers the notifications that the player scheduled, such as farewells and holidays, even when the game is closed." />
+    </service>
+
 {% if (config.store in ("amazon", "all" )) %}
     <receiver android:name="com.amazon.device.iap.ResponseReceiver"
       android:permission="com.amazon.inapp.purchasing.Permission.NOTIFY"
@@ -85,6 +101,12 @@
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Scheduled notifications: exact alarms, and the backup job that comes back after a reboot -->
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+  <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- Usage Access, granted by the player in the system settings: which app is in use -->
   <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />

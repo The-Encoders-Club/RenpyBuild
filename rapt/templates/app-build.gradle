@@ -18,7 +18,7 @@ android {
 
     defaultConfig {
         applicationId = "{{ config.package }}"
-        minSdkVersion = 21
+        minSdkVersion = 23
         targetSdkVersion = 36
         versionCode = {{ config.numeric_version }}
         versionName = "{{ config.version }}"
@@ -67,6 +67,7 @@ android {
 
 dependencies {
     implementation "androidx.core:core:1.13.0"
+    implementation "androidx.work:work-runtime:2.11.2"
     implementation project(":renpyandroid")
 {% if config.store != "none" %}
     implementation project(":renpyiap")
