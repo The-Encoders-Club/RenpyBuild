@@ -84,7 +84,8 @@ public class PermissionGateActivity extends Activity {
     private static final String ASSET_TEXTBOX_FALLBACK = "x-game/x-gui/x-textbox.png";
     private static final String ASSET_CHOICE_IDLE = "x-game/x-mod_assets/x-buttons/x-hkb_idle_background.png";
     private static final String ASSET_CHOICE_HOVER = "x-game/x-mod_assets/x-buttons/x-hkb_hover_background.png";
-    private static final String ASSET_FONT = "x-game/x-mod_assets/x-fonts/x-natsuki.ttf";
+    // The font of the Spanish translation has more glyphs than the original one
+    private static final String ASSET_FONT = "x-game/x-tl/x-spanish/x-mod_assets/x-fonts/x-natsuki.ttf";
     private static final String ASSET_SFX_HOVER = "x-game/x-mod_assets/x-buttons/x-sounds/x-button_hover_day.ogg";
     private static final String ASSET_SFX_CONFIRM = "x-game/x-mod_assets/x-buttons/x-sounds/x-button_click_day.ogg";
 
