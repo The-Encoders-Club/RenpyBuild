@@ -1002,20 +1002,44 @@ public class PermissionGateActivity extends Activity {
             File extDir = Environment.getExternalStorageDirectory();
             String appDirName = getAppName();
 
-            String[] dirsToCreate = new String[]{
+            String[] dirsToCreate = new String[] {
                     "",
+                    "characters",
+                    "custom_music",
+                    "custom_outfits",
+                    "custom_wearables",
+                    "log",
+
                     "game",
                     "game/saves",
                     "game/submods",
-                    "characters",
-                    "custom_outfits",
-                    "custom_wearables"
+                    "game/python-packages",
+                    "game/mod_assets",
+                    "game/mod_assets/backgrounds",
+                    "game/mod_assets/deco",
+                    "game/mod_assets/games",
+                    "game/mod_assets/props",
+
+                    "game/mod_assets/natsuki",
+                    "game/mod_assets/natsuki/clothes",
+                    "game/mod_assets/natsuki/hair",
+                    "game/mod_assets/natsuki/accessory",
+                    "game/mod_assets/natsuki/headgear",
+                    "game/mod_assets/natsuki/eyewear",
+                    "game/mod_assets/natsuki/necklace",
+                    "game/mod_assets/natsuki/arms",
+                    "game/mod_assets/natsuki/face",
+                    "game/mod_assets/natsuki/facewear",
+                    "game/mod_assets/natsuki/sleeves",
+                    "game/mod_assets/natsuki/back",
+                    "game/mod_assets/natsuki/desk"
             };
 
+            File basePublic = new File(extDir, appDirName);
             for (String sub : dirsToCreate) {
-                File dir = sub.isEmpty() ? new File(extDir, appDirName) : new File(extDir, appDirName + "/" + sub);
-                if (!dir.exists()) {
-                    dir.mkdirs();
+                File dir = new File(basePublic, sub);
+                if (!dir.isDirectory() && !dir.mkdirs()) {
+                    Log.w(TAG, "Could not create " + dir);
                 }
             }
         } catch (Exception e) {
